@@ -1,0 +1,9 @@
+{
+  "name": "season-sights-admin",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node dev.js",
+    "build": "vite build --config vite.config.js"
+  }
+}

@@ -1,0 +1,39 @@
+.admin-login-overlay, .admin-login-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(ellipse at 10% 12%, #f9d7b155, transparent 36%),
+    radial-gradient(ellipse at 90% 90%, #b8d7ce55, transparent 38%),
+    #f7f6ef;
+}
+.admin-login-overlay { position: fixed; z-index: 60; inset: 0; min-height: 0; background: #0d3439a8; backdrop-filter: blur(4px); animation: adminFade .18s ease both; }
+.admin-login-card { width: min(440px, 100%); position: relative; padding: 36px; border: 1px solid #e5e9df; border-radius: 20px; background: #fffefa; box-shadow: 0 24px 70px #164c5320; text-align: center; }
+.admin-login-card-modal { box-shadow: 0 28px 80px #061e2470; }
+.admin-login-brand { display: inline-flex; margin-bottom: 22px; }
+.admin-login-brand img { width: 210px; height: 56px; object-fit: cover; }
+.admin-login-mark { width: 46px; height: 46px; margin: 0 auto 15px; display: grid; place-items: center; border-radius: 14px; color: #236879; background: #e8f2ed; }
+.admin-eyebrow { margin: 0 0 7px; color: #67857d; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; }
+.admin-login-card h1 { margin: 0; color: #134d59; font: 700 30px/1.2 "Playfair Display", Georgia, serif; }
+.admin-login-description { max-width: 310px; margin: 10px auto 23px; color: #718582; font-size: 12px; line-height: 1.6; }
+.admin-login-form { display: grid; gap: 14px; text-align: left; }
+.admin-login-form .admin-field { min-width: 0; display: grid; gap: 7px; color: #315e62; font-size: 11px; font-weight: 700; }
+.admin-login-form .admin-field > input { width: 100%; min-width: 0; min-height: 41px; padding: 9px 11px; border: 1px solid #dfe7df; border-radius: 8px; outline: 0; background: white; color: #244e56; font: inherit; font-size: 12px; }
+.admin-login-form .admin-field > input:focus { border-color: #6ea69b; box-shadow: 0 0 0 3px #79aa9c22; }
+.admin-login-form .admin-error { margin: 0; color: #aa452b; font-size: 11px; line-height: 1.5; }
+.admin-login-form .admin-success { margin: 0; color: #247058; font-size: 11px; line-height: 1.5; }
+.admin-login-form .admin-primary-button { min-height: 45px; margin-top: 3px; padding: 0 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; border: 1px solid transparent; border-radius: 8px; color: white; background: #17606c; font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
+.admin-login-form .admin-primary-button:hover { background: #0c4d5a; box-shadow: 0 5px 13px #104b5422; }
+.admin-login-form .admin-primary-button:disabled { opacity: .48; cursor: not-allowed; }
+.admin-login-text-button { margin-top: 16px; padding: 4px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 0; color: #46757a; background: transparent; font-size: 11px; font-weight: 700; cursor: pointer; }
+.admin-login-text-button:hover { color: #e87923; }
+.admin-login-close { position: absolute; top: 13px; right: 13px; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 50%; color: #527378; background: #eef4ef; cursor: pointer; }
+.admin-back-link { display: inline-block; margin-top: 22px; color: #46757a; font-size: 11px; font-weight: 700; }
+.admin-back-link:hover { color: #e87923; }
+@keyframes adminFade { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 480px) { .admin-login-card { padding: 28px 20px; } }
+@media (max-height: 600px) {
+  .admin-login-overlay { place-items: start center; overflow-y: auto; }
+  .admin-login-overlay .admin-login-card { margin-block: 12px; }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "season-sights-travel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.js",
+    "dev:frontend": "vite --config frontend/vite.config.js --host 0.0.0.0",
+    "dev:admin": "node admin/dev.js",
+    "dev:server": "node --watch backend/index.js",
+    "dev:client": "npm run dev:frontend",
+    "build": "vite build --config frontend/vite.config.js",
+    "build:admin": "vite build --config admin/vite.config.js",
+    "build:frontend": "npm run build",
+    "test:pricing": "node --test frontend/src/travelPricing.test.js",
+    "test:enquiry": "node --test backend/enquiryAutomation.test.js",
+    "test:admin-reset": "node --test backend/adminPasswordReset.test.js backend/adminPasswordResetUrl.test.js backend/tidbAdminCredentialStore.test.js",
+    "test:tidb-content": "node --test backend/tidbContentSave.test.js",
+    "test:security": "node --test backend/security.test.js",
+    "test:analytics": "node --test backend/analytics.test.js",
+    "test:backup": "node --test backend/databaseBackup.test.js",
+    "test:seo": "node --test frontend/src/seo.test.js",
+    "test:hero-video": "node --test shared/heroVideo.test.js",
+    "test": "npm run test:pricing && npm run test:enquiry && npm run test:admin-reset && npm run test:tidb-content && npm run test:security && npm run test:analytics && npm run test:backup && npm run test:seo && npm run test:hero-video",
+    "start": "node backend/index.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
+    "express": "^4.21.2",
+    "lucide-react": "^0.468.0",
+    "mysql2": "^3.27.0",
+    "nodemailer": "^11.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "vite": "^6.0.7"
+  }
+}

@@ -1,0 +1,17 @@
+node_modules/
+dist/
+frontend/dist/
+admin/dist/
+coverage/
+backend/node_modules/
+backend/storage/
+frontend/public/uploads/*
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+npm-debug.log*
