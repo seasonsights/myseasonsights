@@ -33,6 +33,36 @@ import { downloadFile, requestJson } from "./api.js";
 import { getHeroVideoPlatformLabel, parseHeroVideoUrl } from "../../shared/heroVideo.js";
 
 const API_BASE = "/api";
+const CHUNKED_UPLOAD_CHUNK_BYTES = 2 * 1024 * 1024;
+
+async function calculateFileSha256(file) {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function bytesToBase64(bytes) {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function retryChunkedRequest(operation, attempts = 3) {
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (attempt + 1 < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
 const emptyHero = {
   mediaType: "image",
   src: "",
@@ -1790,11 +1820,38 @@ function AdminPortal() {
 
   const uploadMedia = async (file) => {
     if (file.size > 25 * 1024 * 1024) throw new Error("Choose a media file smaller than 25 MB.");
-    const result = await requestJson(`${API_BASE}/admin/uploads`, {
+    const fileSha256 = await calculateFileSha256(file);
+    const session = await retryChunkedRequest(() => requestJson(`${API_BASE}/admin/uploads/init`, {
       method: "POST",
-      headers: { "Content-Type": file.type },
-      body: file,
-    });
+      body: JSON.stringify({
+        contentType: file.type,
+        byteLength: file.size,
+        sha256: fileSha256,
+      }),
+    }));
+    const chunkCount = Math.ceil(file.size / CHUNKED_UPLOAD_CHUNK_BYTES);
+    for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex += 1) {
+      const start = chunkIndex * CHUNKED_UPLOAD_CHUNK_BYTES;
+      const chunk = new Uint8Array(await file.slice(start, start + CHUNKED_UPLOAD_CHUNK_BYTES).arrayBuffer());
+      const digest = await crypto.subtle.digest("SHA-256", chunk);
+      const chunkSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      await retryChunkedRequest(() => requestJson(`${API_BASE}/admin/uploads/chunk`, {
+        method: "POST",
+        body: JSON.stringify({
+          uploadId: session.uploadId,
+          chunkIndex,
+          sha256: chunkSha256,
+          data: bytesToBase64(chunk),
+        }),
+      }));
+    }
+    const result = await retryChunkedRequest(() => requestJson(`${API_BASE}/admin/uploads/complete`, {
+      method: "POST",
+      body: JSON.stringify({
+        uploadId: session.uploadId,
+        sha256: fileSha256,
+      }),
+    }));
     return result.url;
   };
 
@@ -1837,7 +1894,7 @@ function AdminPortal() {
     try {
       const backup = await requestJson(`${API_BASE}/admin/database-backups`, { method: "POST" });
       await loadBackups();
-      setNotice(`Backup created and integrity verified: ${backup.id}`);
+      setNotice(`Version ${backup.version} backup created and integrity verified: ${backup.id}`);
     } catch (error) {
       setPageError(error.message);
     } finally {
@@ -1876,7 +1933,10 @@ function AdminPortal() {
       );
       setRestoreTarget(null);
       setRestoreConfirmation("");
-      setNotice(`Restore completed. Safety backup created: ${result.safetyBackup.id}`);
+      const mediaNotice = result.mediaRestored
+        ? " Media assets were restored."
+        : " This v1/v2 backup contains no media; current media tables were left unchanged.";
+      setNotice(`Restore completed. Safety backup created: ${result.safetyBackup.id}.${mediaNotice}`);
       try {
         await Promise.all([loadContent(), loadBackups()]);
       } catch (error) {
@@ -2360,7 +2420,7 @@ function AdminPortal() {
 
               <div className="admin-backup-notice">
                 <ShieldCheck size={17} />
-                <p>Restore replaces the listed TiDB tables. A safety backup is created first, and the backup schema and checksum are checked before any records change. Automatic scheduling is off.</p>
+                <p>Restore replaces the listed TiDB tables. A safety backup is created first, and the backup schema and checksums are checked before any records change. Versions 1 and 2 do not contain media and leave current media tables unchanged; version 3 includes media. Automatic scheduling is off.</p>
               </div>
 
               {restoreTarget && (

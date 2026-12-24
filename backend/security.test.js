@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { MAX_MEDIA_UPLOAD_BYTES } from "./mediaUpload.js";
 import { applySecurityHeaders } from "./securityHeaders.js";
 import { createGracefulShutdown } from "./serverLifecycle.js";
 
@@ -195,7 +196,7 @@ test("serves consolidated public content with revalidation caching", async () =>
   assert.doesNotMatch(JSON.stringify(body), /application_content/);
 });
 
-test("production configuration rejects multi-instance sessions and missing CORS origins", async () => {
+test("production configuration rejects missing CORS origins", async () => {
   const invoke = (env) => new Promise((resolve) => {
     const child = spawn(process.execPath, ["backend/index.js"], {
       cwd: repositoryRoot,
@@ -220,11 +221,7 @@ test("production configuration rejects multi-instance sessions and missing CORS 
     child.on("exit", (code) => resolve({ code, stderr }));
   });
 
-  const multipleInstances = await invoke({});
-  assert.notEqual(multipleInstances.code, 0);
-  assert.match(multipleInstances.stderr, /BACKEND_INSTANCE_COUNT=1/);
-
-  const missingOrigins = await invoke({ BACKEND_INSTANCE_COUNT: "1" });
+  const missingOrigins = await invoke({});
   assert.notEqual(missingOrigins.code, 0);
   assert.match(missingOrigins.stderr, /CORS_ALLOWED_ORIGINS/);
 
@@ -270,6 +267,10 @@ test("denies unauthenticated Admin API access", async () => {
     ["PUT", "/api/admin/password"],
     ["PUT", "/api/admin/profile"],
     ["POST", "/api/admin/uploads"],
+    ["POST", "/api/admin/uploads/init"],
+    ["POST", "/api/admin/uploads/chunk"],
+    ["POST", "/api/admin/uploads/complete"],
+    ["DELETE", "/api/admin/uploads/123e4567-e89b-42d3-a456-426614174000"],
     ["POST", "/api/admin/leads/123e4567-e89b-42d3-a456-426614174000/retry-email"],
     ["POST", "/api/admin/database-backups"],
     ["GET", "/api/admin/database-backups/20260101T010101-000Z-12345678-1234-1234-1234-123456789abc/download"],
@@ -566,6 +567,71 @@ test("rejects invalid uploaded file signatures", async () => {
   });
   assert.equal(upload.status, 400);
   assert.match((await upload.json()).error, /valid JPEG, PNG, WebP/);
+});
+
+test("does not save new uploads to disk when TiDB is unavailable", async () => {
+  const uploadDirectory = path.join(repositoryRoot, "frontend", "public", "uploads");
+  const listFiles = async () => {
+    try {
+      return (await readdir(uploadDirectory)).sort();
+    } catch (error) {
+      if (error.code === "ENOENT") return [];
+      throw error;
+    }
+  };
+  const filesBefore = await listFiles();
+  const authenticated = await login("198.51.100.41");
+  assert.equal(authenticated.status, 200);
+  const cookie = authenticated.headers.get("set-cookie").split(";")[0];
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  const upload = await request("/api/admin/uploads", {
+    ip: "198.51.100.41",
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "image/jpeg" },
+    body: jpeg,
+  });
+
+  assert.equal(upload.status, 503);
+  assert.deepEqual(await upload.json(), { error: "Media storage is temporarily unavailable." });
+  assert.deepEqual(await listFiles(), filesBefore);
+});
+
+test("enforces the 25 MB upload limit in the HTTP body parser", async () => {
+  const authenticated = await login("198.51.100.42");
+  assert.equal(authenticated.status, 200);
+  const cookie = authenticated.headers.get("set-cookie").split(";")[0];
+  const upload = await request("/api/admin/uploads", {
+    ip: "198.51.100.42",
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "image/jpeg" },
+    body: Buffer.alloc(MAX_MEDIA_UPLOAD_BYTES + 1),
+  });
+
+  assert.equal(upload.status, 413);
+  assert.deepEqual(await upload.json(), { error: "Request is too large." });
+});
+
+test("continues serving existing local uploads through the filesystem fallback", async (t) => {
+  const uploadDirectory = path.join(repositoryRoot, "frontend", "public", "uploads");
+  let files;
+  try {
+    files = await readdir(uploadDirectory);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    t.skip("No local upload fixture is present in this checkout.");
+    return;
+  }
+  const filename = files.find((item) => /\.(?:jpg|png|webp|mp4|webm)$/i.test(item));
+  if (!filename) {
+    t.skip("No local upload fixture is present in this checkout.");
+    return;
+  }
+  const fileInfo = await stat(path.join(uploadDirectory, filename));
+  const response = await request(`/uploads/${encodeURIComponent(filename)}`, { method: "HEAD" });
+
+  assert.equal(response.status, 200);
+  assert.equal(Number(response.headers.get("content-length")), fileInfo.size);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
 });
 
 test("restricts cross-origin requests to the configured allowlist", async () => {

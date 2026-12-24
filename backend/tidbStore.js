@@ -1,6 +1,7 @@
 import mysql from "mysql2/promise";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isValidMediaSignature } from "./chunkedMediaUpload.js";
 import { createTiDBAnalyticsRepository } from "./analytics.js";
 import {
   createDatabaseBackup,
@@ -9,6 +10,13 @@ import {
   readDatabaseBackup,
   restoreDatabaseBackup,
 } from "./databaseBackup.js";
+import {
+  createTiDBDatabaseBackup,
+  listTiDBDatabaseBackups,
+  readTiDBDatabaseBackup,
+  streamTiDBDatabaseBackup,
+  restoreTiDBDatabaseBackup,
+} from "./tidbBackupStore.js";
 
 const configKeys = ["TIDB_HOST", "TIDB_USER", "TIDB_PASSWORD", "TIDB_DATABASE"];
 const referenceContentKeys = {
@@ -39,26 +47,29 @@ export function getTiDBBackupRetentionCount() {
 }
 
 export async function createTiDBBackup() {
-  return createDatabaseBackup(requireTiDBPool("creating a database backup"), {
+  return createTiDBDatabaseBackup(requireTiDBPool("creating a TiDB database backup"), {
     retentionCount: getTiDBBackupRetentionCount(),
   });
 }
 
 export async function listTiDBBackups() {
-  requireTiDBPool("listing database backups");
-  return listDatabaseBackups();
+  return listTiDBDatabaseBackups(requireTiDBPool("listing TiDB database backups"));
 }
 
 export async function readTiDBBackup(id) {
-  requireTiDBPool("reading a database backup");
-  return readDatabaseBackup(id);
+  return readTiDBDatabaseBackup(requireTiDBPool("reading a TiDB database backup"), id);
+}
+
+export async function streamTiDBBackup(id, writeChunk) {
+  return streamTiDBDatabaseBackup(requireTiDBPool("streaming a TiDB database backup"), id, writeChunk);
 }
 
 export async function restoreTiDBBackup(id, options) {
-  return restoreDatabaseBackup(requireTiDBPool("restoring a database backup"), id, {
-    ...options,
-    retentionCount: getTiDBBackupRetentionCount(),
-  });
+  return restoreTiDBDatabaseBackup(
+    requireTiDBPool("restoring a TiDB database backup"),
+    id,
+    options?.confirmation,
+  );
 }
 
 export async function checkTiDBHealth() {
@@ -285,6 +296,82 @@ async function ensureRelationalSchema() {
       slide_json JSON NOT NULL,
       PRIMARY KEY (page_key, slide_id),
       KEY idx_hero_slides_position (page_key, position)
+    )`,
+    `CREATE TABLE IF NOT EXISTS media_assets (
+      media_id CHAR(36) NOT NULL PRIMARY KEY,
+      url_key VARCHAR(255) NOT NULL,
+      file_name VARCHAR(255),
+      content_type VARCHAR(100),
+      media_type VARCHAR(20),
+      byte_length BIGINT UNSIGNED,
+      sha256 CHAR(64),
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_media_assets_url_key (url_key)
+    )`,
+    `CREATE TABLE IF NOT EXISTS media_asset_blobs (
+      media_id CHAR(36) NOT NULL PRIMARY KEY,
+      file_data LONGBLOB NOT NULL
+    )`,
+    `CREATE TABLE IF NOT EXISTS admin_sessions (
+      session_hash CHAR(64) NOT NULL PRIMARY KEY,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      expires_at DATETIME(3) NOT NULL,
+      revoked_at DATETIME(3) NULL,
+      KEY idx_admin_sessions_expiry (expires_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS media_upload_sessions (
+      upload_id CHAR(36) NOT NULL PRIMARY KEY,
+      media_id CHAR(36) NOT NULL,
+      url_key VARCHAR(255) NOT NULL,
+      file_name VARCHAR(255) NOT NULL,
+      content_type VARCHAR(100) NOT NULL,
+      media_type VARCHAR(20) NOT NULL,
+      byte_length BIGINT UNSIGNED NOT NULL,
+      chunk_size INT UNSIGNED NOT NULL,
+      chunk_count INT UNSIGNED NOT NULL,
+      received_bytes BIGINT UNSIGNED NOT NULL DEFAULT 0,
+      received_chunks INT UNSIGNED NOT NULL DEFAULT 0,
+      expected_sha256 CHAR(64) NULL,
+      status VARCHAR(20) NOT NULL DEFAULT 'uploading',
+      result_url VARCHAR(255) NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      expires_at DATETIME(3) NOT NULL,
+      UNIQUE KEY uq_media_upload_url_key (url_key),
+      KEY idx_media_upload_status_expiry (status, expires_at)
+    )`,
+    `CREATE TABLE IF NOT EXISTS media_upload_chunks (
+      upload_id CHAR(36) NOT NULL,
+      chunk_index INT UNSIGNED NOT NULL,
+      chunk_size INT UNSIGNED NOT NULL,
+      chunk_sha256 CHAR(64) NOT NULL,
+      chunk_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (upload_id, chunk_index),
+      KEY idx_media_upload_chunks_upload (upload_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS database_backups (
+      backup_id VARCHAR(191) NOT NULL PRIMARY KEY,
+      format VARCHAR(80) NOT NULL,
+      version INT UNSIGNED NOT NULL,
+      created_at DATETIME(3) NOT NULL,
+      size_bytes BIGINT UNSIGNED NOT NULL,
+      checksum CHAR(64) NOT NULL,
+      status VARCHAR(20) NOT NULL,
+      table_counts JSON NULL,
+      media_count INT UNSIGNED NOT NULL DEFAULT 0,
+      KEY idx_database_backups_created (created_at),
+      KEY idx_database_backups_status (status)
+    )`,
+    `CREATE TABLE IF NOT EXISTS database_backup_blobs (
+      backup_id VARCHAR(191) NOT NULL,
+      chunk_index INT UNSIGNED NOT NULL,
+      chunk_size INT UNSIGNED NOT NULL,
+      chunk_sha256 CHAR(64) NOT NULL,
+      chunk_data LONGBLOB NOT NULL,
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (backup_id, chunk_index),
+      KEY idx_database_backup_blobs_backup (backup_id)
     )`,
   ];
 
@@ -1155,6 +1242,421 @@ export async function saveTiDBRelationalContent(content, auditActor) {
   return content;
 }
 
+export async function persistTiDBMedia(databasePool, media) {
+  if (!Buffer.isBuffer(media?.fileData)) {
+    throw new TypeError("TiDB media data must be a Buffer.");
+  }
+  const connection = await databasePool.getConnection();
+  let transactionStarted = false;
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+    await connection.execute(
+      `INSERT INTO media_assets (
+        media_id, url_key, file_name, content_type, media_type, byte_length, sha256
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        media.mediaId,
+        media.urlKey,
+        media.fileName,
+        media.contentType,
+        media.mediaType,
+        media.byteLength,
+        media.sha256,
+      ],
+    );
+    await connection.execute(
+      "INSERT INTO media_asset_blobs (media_id, file_data) VALUES (?, ?)",
+      [media.mediaId, media.fileData],
+    );
+    await connection.commit();
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function initiateTiDBMediaUpload(upload) {
+  const database = requireTiDBPool("initializing a chunked media upload");
+  await database.execute(
+    `INSERT INTO media_upload_sessions (
+      upload_id, media_id, url_key, file_name, content_type, media_type,
+      byte_length, chunk_size, chunk_count, expected_sha256, status, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uploading', ?)`,
+    [
+      upload.uploadId,
+      upload.mediaId,
+      upload.urlKey,
+      upload.fileName,
+      upload.contentType,
+      upload.mediaType,
+      upload.byteLength,
+      upload.chunkSize,
+      upload.chunkCount,
+      upload.expectedSha256,
+      upload.expiresAt,
+    ],
+  );
+  return true;
+}
+
+export async function cleanupAbandonedTiDBMediaUploads() {
+  const database = requireTiDBPool("cleaning abandoned media uploads");
+  const [expired] = await database.execute(
+    `SELECT upload_id FROM media_upload_sessions
+     WHERE (status = 'uploading' AND expires_at < UTC_TIMESTAMP(3))
+        OR (status = 'completed' AND updated_at < UTC_TIMESTAMP(3) - INTERVAL 24 HOUR)
+        OR status = 'cancelled'`,
+  );
+  if (!expired.length) return 0;
+  const connection = await database.getConnection();
+  try {
+    await connection.beginTransaction();
+    let cleaned = 0;
+    for (const row of expired) {
+      await connection.execute("DELETE FROM media_upload_chunks WHERE upload_id = ?", [row.upload_id]);
+      const [result] = await connection.execute("DELETE FROM media_upload_sessions WHERE upload_id = ?", [row.upload_id]);
+      cleaned += result.affectedRows;
+    }
+    await connection.commit();
+    return cleaned;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function storeTiDBMediaUploadChunk(chunk) {
+  const database = requireTiDBPool("storing a media upload chunk");
+  const connection = await database.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT status, byte_length, chunk_size, chunk_count, received_bytes, received_chunks, expires_at
+       FROM media_upload_sessions
+       WHERE upload_id = ? FOR UPDATE`,
+      [chunk.uploadId],
+    );
+    if (!sessions.length) {
+      await connection.rollback();
+      return { status: "missing" };
+    }
+    const session = sessions[0];
+    if (session.status === "completed") {
+      await connection.rollback();
+      return { status: "completed" };
+    }
+    const expiresAt = session.expires_at instanceof Date
+      ? session.expires_at.getTime()
+      : Date.parse(String(session.expires_at));
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      await connection.rollback();
+      return { status: "missing" };
+    }
+    if (session.status !== "uploading") {
+      await connection.rollback();
+      return { status: "missing" };
+    }
+    if (chunk.chunkIndex < 0 || chunk.chunkIndex >= Number(session.chunk_count)) {
+      await connection.rollback();
+      return { status: "invalid" };
+    }
+    const expectedSize = chunk.chunkIndex === Number(session.chunk_count) - 1
+      ? Number(session.byte_length) - Number(session.chunk_size) * chunk.chunkIndex
+      : Number(session.chunk_size);
+    if (chunk.chunkSize !== expectedSize || chunk.chunkSize > Number(session.chunk_size)) {
+      await connection.rollback();
+      return { status: "invalid" };
+    }
+    const [existing] = await connection.execute(
+      `SELECT chunk_size, chunk_sha256
+       FROM media_upload_chunks
+       WHERE upload_id = ? AND chunk_index = ? LIMIT 1`,
+      [chunk.uploadId, chunk.chunkIndex],
+    );
+    if (existing.length) {
+    if (Number(existing[0].chunk_size) !== chunk.chunkSize || existing[0].chunk_sha256 !== chunk.chunkSha256) {
+        await connection.rollback();
+        return { status: "conflict" };
+      }
+      await connection.commit();
+      return { status: "duplicate" };
+    }
+    await connection.execute(
+      `INSERT INTO media_upload_chunks (
+        upload_id, chunk_index, chunk_size, chunk_sha256, chunk_data
+      ) VALUES (?, ?, ?, ?, ?)`,
+      [chunk.uploadId, chunk.chunkIndex, chunk.chunkSize, chunk.chunkSha256, chunk.chunkData],
+    );
+    await connection.execute(
+      `UPDATE media_upload_sessions
+       SET received_bytes = received_bytes + ?, received_chunks = received_chunks + 1
+       WHERE upload_id = ?`,
+      [chunk.chunkSize, chunk.uploadId],
+    );
+    await connection.commit();
+    return { status: "stored" };
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function completeTiDBMediaUpload(uploadId, submittedSha256) {
+  const database = requireTiDBPool("completing a chunked media upload");
+  const connection = await database.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [sessions] = await connection.execute(
+      `SELECT *
+       FROM media_upload_sessions
+       WHERE upload_id = ? FOR UPDATE`,
+      [uploadId],
+    );
+    if (!sessions.length) {
+      await connection.rollback();
+      return { status: "missing" };
+    }
+    const session = sessions[0];
+    if (session.status === "completed") {
+      await connection.commit();
+      return {
+        status: "completed",
+        response: { url: session.result_url, mimeType: session.content_type },
+      };
+    }
+    const expiresAt = session.expires_at instanceof Date
+      ? session.expires_at.getTime()
+      : Date.parse(String(session.expires_at));
+    if (session.status !== "uploading" || Number.isFinite(expiresAt) && expiresAt <= Date.now()) {
+      await connection.rollback();
+      return { status: "missing" };
+    }
+    if (Number(session.received_chunks) !== Number(session.chunk_count) ||
+        Number(session.received_bytes) !== Number(session.byte_length)) {
+      await connection.rollback();
+      return { status: "incomplete" };
+    }
+    const [chunks] = await connection.execute(
+      `SELECT chunk_index, chunk_size, chunk_sha256, chunk_data
+       FROM media_upload_chunks
+       WHERE upload_id = ?
+       ORDER BY chunk_index`,
+      [uploadId],
+    );
+    if (chunks.length !== Number(session.chunk_count)) {
+      await connection.rollback();
+      return { status: "incomplete" };
+    }
+    const buffers = [];
+    let byteLength = 0;
+    for (const chunk of chunks) {
+      const chunkData = Buffer.isBuffer(chunk.chunk_data) ? chunk.chunk_data : Buffer.from(chunk.chunk_data);
+      if (chunkData.length !== Number(chunk.chunk_size) ||
+          createHash("sha256").update(chunkData).digest("hex") !== chunk.chunk_sha256) {
+        await connection.rollback();
+        return { status: "checksum" };
+      }
+      byteLength += chunkData.length;
+      buffers.push(chunkData);
+    }
+    const fileData = Buffer.concat(buffers, byteLength);
+    if (fileData.length !== Number(session.byte_length)) {
+      await connection.rollback();
+      return { status: "checksum" };
+    }
+    const fileSha256 = createHash("sha256").update(fileData).digest("hex");
+    if (fileSha256 !== submittedSha256 ||
+        (session.expected_sha256 && session.expected_sha256 !== submittedSha256)) {
+      await connection.rollback();
+      return { status: "checksum" };
+    }
+    if (!isValidMediaSignature(session.content_type, fileData)) {
+      await connection.rollback();
+      return { status: "signature" };
+    }
+    const media = {
+      mediaId: session.media_id,
+      urlKey: session.url_key,
+      fileName: session.file_name,
+      contentType: session.content_type,
+      mediaType: session.media_type,
+      byteLength: fileData.length,
+      sha256: fileSha256,
+      fileData,
+    };
+    try {
+      await connection.execute(
+        `INSERT INTO media_assets (
+          media_id, url_key, file_name, content_type, media_type, byte_length, sha256
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [media.mediaId, media.urlKey, media.fileName, media.contentType, media.mediaType, media.byteLength, media.sha256],
+      );
+      await connection.execute(
+        "INSERT INTO media_asset_blobs (media_id, file_data) VALUES (?, ?)",
+        [media.mediaId, media.fileData],
+      );
+      await connection.execute(
+        `UPDATE media_upload_sessions
+         SET status = 'completed', result_url = ?
+         WHERE upload_id = ?`,
+        [`/uploads/${media.urlKey}`, uploadId],
+      );
+      await connection.execute("DELETE FROM media_upload_chunks WHERE upload_id = ?", [uploadId]);
+      await connection.commit();
+      return {
+        status: "completed",
+        response: { url: `/uploads/${media.urlKey}`, mimeType: media.contentType },
+      };
+    } catch (error) {
+      await connection.rollback();
+      if (error.code === "ER_DUP_ENTRY") return { status: "conflict" };
+      throw error;
+    }
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function cancelTiDBMediaUpload(uploadId) {
+  const database = requireTiDBPool("cancelling a chunked media upload");
+  const connection = await database.getConnection();
+  try {
+    await connection.beginTransaction();
+    await connection.execute("DELETE FROM media_upload_chunks WHERE upload_id = ?", [uploadId]);
+    await connection.execute(
+      "UPDATE media_upload_sessions SET status = 'cancelled' WHERE upload_id = ?",
+      [uploadId],
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function readTiDBMediaMetadataByUrlKey(databasePool, urlKey) {
+  const [rows] = await databasePool.execute(
+    `SELECT media_id, url_key, file_name, content_type, media_type, byte_length, sha256
+     FROM media_assets
+     WHERE url_key = ?
+     LIMIT 1`,
+    [urlKey],
+  );
+  if (!rows.length) return null;
+  return {
+    mediaId: rows[0].media_id,
+    urlKey: rows[0].url_key,
+    fileName: rows[0].file_name,
+    contentType: rows[0].content_type,
+    mediaType: rows[0].media_type,
+    byteLength: rows[0].byte_length,
+    sha256: rows[0].sha256,
+  };
+}
+
+export async function readTiDBMediaChunkById(databasePool, mediaId, offset, length) {
+  if (!Number.isSafeInteger(offset) || offset < 0 ||
+      !Number.isSafeInteger(length) || length <= 0 ||
+      typeof mediaId !== "string" || !mediaId) {
+    throw new TypeError("TiDB media chunk parameters are invalid.");
+  }
+  const [rows] = await databasePool.execute(
+    `SELECT SUBSTRING(file_data, ?, ?) AS file_data FROM media_asset_blobs
+     WHERE media_id = ?
+     LIMIT 1`,
+    [offset + 1, length, mediaId],
+  );
+  if (!rows.length || !Buffer.isBuffer(rows[0].file_data)) {
+    const error = new Error("TiDB media BLOB is missing or invalid.");
+    error.code = "MEDIA_BLOB_NOT_FOUND";
+    throw error;
+  }
+  return rows[0].file_data;
+}
+
+export async function saveTiDBMedia(media) {
+  return persistTiDBMedia(requireTiDBPool("saving media"), media);
+}
+
+export async function getTiDBMediaMetadataByUrlKey(urlKey) {
+  return readTiDBMediaMetadataByUrlKey(requireTiDBPool("reading media metadata"), urlKey);
+}
+
+export async function getTiDBMediaChunkById(mediaId, offset, length) {
+  return readTiDBMediaChunkById(requireTiDBPool("reading media data"), mediaId, offset, length);
+}
+
+export async function countTiDBMediaByUrlKeys(urlKeys) {
+  if (!Array.isArray(urlKeys) || urlKeys.some((key) => typeof key !== "string" || !key)) {
+    throw new TypeError("Media URL keys must be a non-empty string array.");
+  }
+  if (!urlKeys.length) return 0;
+  const placeholders = urlKeys.map(() => "?").join(", ");
+  const [rows] = await requireTiDBPool("counting media records").execute(
+    `SELECT COUNT(DISTINCT url_key) AS count FROM media_assets
+     WHERE url_key IN (${placeholders})`,
+    urlKeys,
+  );
+  return Number(rows[0].count);
+}
+
+export async function listTiDBMediaReferenceSources() {
+  if (!pool || !isConfigured) {
+    throw new Error("TiDB must be initialized before reading media references.");
+  }
+  const sources = [];
+  for (const table of ["destinations", "pilgrimages", "packages"]) {
+    const [rows] = await pool.query(`SELECT id, record_json FROM ${table}`);
+    for (const row of rows) {
+      sources.push({ source: `${table}:${row.id}`, value: parseJson(row.record_json) });
+    }
+  }
+  const [tripMediaRows] = await pool.query(
+    "SELECT trip_type, trip_id, media_url, media_json FROM trip_media",
+  );
+  for (const row of tripMediaRows) {
+    sources.push({
+      source: `trip_media:${row.trip_type}:${row.trip_id}`,
+      value: { mediaUrl: row.media_url, media: parseJson(row.media_json) },
+    });
+  }
+  const [siteRows] = await pool.execute(
+    "SELECT content_key, content_json FROM site_content",
+  );
+  for (const row of siteRows) {
+    sources.push({ source: `site_content:${row.content_key}`, value: parseJson(row.content_json) });
+  }
+  const [slideRows] = await pool.query(
+    "SELECT page_key, slide_id, slide_json FROM hero_slides",
+  );
+  for (const row of slideRows) {
+    sources.push({
+      source: `hero_slides:${row.page_key}:${row.slide_id}`,
+      value: parseJson(row.slide_json),
+    });
+  }
+  const [applicationRows] = await pool.query(
+    "SELECT id, content_json FROM application_content",
+  );
+  for (const row of applicationRows) {
+    sources.push({ source: `application_content:${row.id}`, value: parseJson(row.content_json) });
+  }
+  return sources;
+}
+
 export async function saveTiDBLead(lead) {
   if (!pool || !isConfigured) {
     throw new Error("TiDB must be initialized before saving an enquiry.");
@@ -1328,6 +1830,75 @@ export async function clearAllTiDBAdminLoginFailures() {
     throw new Error("TiDB must be initialized before clearing login lockouts.");
   }
   await pool.execute("DELETE FROM request_limits WHERE scope = ?", ["admin-login"]);
+}
+
+function hashAdminSessionToken(token) {
+  return createHash("sha256").update(String(token)).digest("hex");
+}
+
+export function createAdminSessionRepository(database) {
+  return {
+    async create(token, expiresAt) {
+      if (typeof token !== "string" || !token || !(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) {
+        throw new TypeError("Invalid Admin session parameters.");
+      }
+      await database.execute(
+        "INSERT INTO admin_sessions (session_hash, expires_at) VALUES (?, ?)",
+        [hashAdminSessionToken(token), expiresAt],
+      );
+      await database.execute(
+        "DELETE FROM admin_sessions WHERE expires_at < UTC_TIMESTAMP(3) OR revoked_at IS NOT NULL",
+      );
+      return true;
+    },
+    async validate(token) {
+      if (typeof token !== "string" || !token) return false;
+      const [rows] = await database.execute(
+        `SELECT 1 FROM admin_sessions
+         WHERE session_hash = ?
+           AND expires_at > UTC_TIMESTAMP(3)
+           AND revoked_at IS NULL
+         LIMIT 1`,
+        [hashAdminSessionToken(token)],
+      );
+      return rows.length > 0;
+    },
+    async revoke(token) {
+      if (typeof token !== "string" || !token) return false;
+      const [result] = await database.execute(
+        `UPDATE admin_sessions
+         SET revoked_at = UTC_TIMESTAMP(3)
+         WHERE session_hash = ? AND revoked_at IS NULL`,
+        [hashAdminSessionToken(token)],
+      );
+      return result.affectedRows > 0;
+    },
+    async revokeAll() {
+      await database.execute(
+        "UPDATE admin_sessions SET revoked_at = UTC_TIMESTAMP(3) WHERE revoked_at IS NULL",
+      );
+      await database.execute(
+        "DELETE FROM admin_sessions WHERE expires_at < UTC_TIMESTAMP(3)",
+      );
+      return true;
+    },
+  };
+}
+
+export async function createTiDBAdminSession(token, expiresAt) {
+  return createAdminSessionRepository(requireTiDBPool("creating an Admin session")).create(token, expiresAt);
+}
+
+export async function validateTiDBAdminSession(token) {
+  return createAdminSessionRepository(requireTiDBPool("validating an Admin session")).validate(token);
+}
+
+export async function revokeTiDBAdminSession(token) {
+  return createAdminSessionRepository(requireTiDBPool("revoking an Admin session")).revoke(token);
+}
+
+export async function revokeAllTiDBAdminSessions() {
+  return createAdminSessionRepository(requireTiDBPool("revoking Admin sessions")).revokeAll();
 }
 
 export function createAdminCredentialRepository(database) {
@@ -1595,4 +2166,9 @@ export async function getTiDBAnalyticsDashboard(filters) {
 
 export async function closeTiDB() {
   if (pool) await pool.end();
+  pool = null;
+  analyticsRepository = null;
+  isConfigured = false;
+  initialized = false;
+  lastRateLimitCleanupAt = 0;
 }

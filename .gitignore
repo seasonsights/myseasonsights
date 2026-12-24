@@ -6,6 +6,19 @@ coverage/
 backend/node_modules/
 backend/storage/
 frontend/public/uploads/*
+!frontend/public/uploads/10caf58e-a870-419a-a877-1305d1e763bb.jpg
+!frontend/public/uploads/2320ab31-1520-43b3-b2fe-6d977c150324.mp4
+!frontend/public/uploads/29f0d11c-2c07-4f2e-aa24-3e0937045482.jpg
+!frontend/public/uploads/2d658a40-03c8-461d-b013-0b47b61744fe.jpg
+!frontend/public/uploads/38e12ff6-2744-4dd9-8a4f-5e5a0ef75acb.jpg
+!frontend/public/uploads/3e4fbf4f-6a65-4ec1-865a-2b7db5d47347.jpg
+!frontend/public/uploads/51af9636-6268-4f6f-9eb7-e01cfc4a5c7b.jpg
+!frontend/public/uploads/5dae53aa-e015-468a-8079-e92da9cd1cf2.jpg
+!frontend/public/uploads/7e451ab0-dcbd-4c63-b8ad-47df4f14b27b.jpg
+!frontend/public/uploads/8b363955-4eec-4894-924f-fd3a4983712f.jpg
+!frontend/public/uploads/8ff84d32-e707-49fa-b91e-8b9f6dac171c.jpg
+!frontend/public/uploads/a9a2afc1-3384-43be-b970-6cbbefeb347c.jpg
+!frontend/public/uploads/f1dddf24-3923-451a-a456-b481402e9237.mp4
 .env
 .env.*
 !.env.example
@@ -15,3 +28,4 @@ secrets/
 *.p12
 *.pfx
 npm-debug.log*
+.vercel

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,8 +20,48 @@ const columns = [
 ];
 
 function clone(value) {
-  return structuredClone(value);
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (value instanceof Date) return new Date(value);
+  if (Array.isArray(value)) return value.map(clone);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]));
+  }
+  return value;
 }
+
+const mediaAssetColumns = [
+  { Field: "media_id", Type: "char(36)", Null: "NO", Default: null },
+  { Field: "url_key", Type: "varchar(255)", Null: "NO", Default: null },
+  { Field: "file_name", Type: "varchar(255)", Null: "YES", Default: null },
+  { Field: "content_type", Type: "varchar(100)", Null: "YES", Default: null },
+  { Field: "media_type", Type: "varchar(20)", Null: "YES", Default: null },
+  { Field: "byte_length", Type: "bigint unsigned", Null: "YES", Default: null },
+  { Field: "sha256", Type: "char(64)", Null: "YES", Default: null },
+  { Field: "created_at", Type: "timestamp", Null: "NO", Default: "CURRENT_TIMESTAMP" },
+];
+const mediaBlobColumns = [
+  { Field: "media_id", Type: "char(36)", Null: "NO", Default: null },
+  { Field: "file_data", Type: "longblob", Null: "NO", Default: null },
+];
+const mediaSchemas = {
+  media_assets: `CREATE TABLE \`media_assets\` (
+  \`media_id\` char(36) NOT NULL,
+  \`url_key\` varchar(255) NOT NULL,
+  \`file_name\` varchar(255) DEFAULT NULL,
+  \`content_type\` varchar(100) DEFAULT NULL,
+  \`media_type\` varchar(20) DEFAULT NULL,
+  \`byte_length\` bigint unsigned DEFAULT NULL,
+  \`sha256\` char(64) DEFAULT NULL,
+  \`created_at\` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (\`media_id\`),
+  UNIQUE KEY \`uq_media_assets_url_key\` (\`url_key\`)
+) ENGINE=InnoDB`,
+  media_asset_blobs: `CREATE TABLE \`media_asset_blobs\` (
+  \`media_id\` char(36) NOT NULL,
+  \`file_data\` longblob NOT NULL,
+  PRIMARY KEY (\`media_id\`)
+) ENGINE=InnoDB`,
+};
 
 function createFakePool(initialRows = {}, {
   failInsertTable = "",
@@ -31,7 +71,7 @@ function createFakePool(initialRows = {}, {
   const database = Object.fromEntries(BACKUP_TABLES.map((table) => [table, clone(initialRows[table] || [])]));
   const schemas = Object.fromEntries(BACKUP_TABLES.map((table) => [
     table,
-    schemaOverrides[table] || `CREATE TABLE \`${table}\` (
+    schemaOverrides[table] || mediaSchemas[table] || `CREATE TABLE \`${table}\` (
       \`id\` int NOT NULL,
       \`payload\` json DEFAULT NULL,
       \`created_at\` datetime(3) DEFAULT NULL,
@@ -41,7 +81,11 @@ function createFakePool(initialRows = {}, {
   ]));
   const columnsByTable = Object.fromEntries(BACKUP_TABLES.map((table) => [
     table,
-    columnOverrides[table] || columns,
+    columnOverrides[table] || (table === "media_assets"
+      ? mediaAssetColumns
+      : table === "media_asset_blobs"
+        ? mediaBlobColumns
+        : columns),
   ]));
 
   const readQuery = async (sql) => {
@@ -51,6 +95,12 @@ function createFakePool(initialRows = {}, {
     if (columnsMatch) return [columnsByTable[columnsMatch[1]].map((column) => ({ ...column })), []];
     const selectMatch = sql.match(/^SELECT \* FROM `([^`]+)`$/);
     if (selectMatch) return [clone(database[selectMatch[1]]), []];
+    if (sql === "SELECT media_id, OCTET_LENGTH(file_data) AS byte_length FROM media_asset_blobs ORDER BY media_id") {
+      return [database.media_asset_blobs.map(({ media_id, file_data }) => ({
+        media_id,
+        byte_length: file_data.length,
+      })), []];
+    }
     throw new Error(`Unexpected fake database query: ${sql}`);
   };
 
@@ -74,6 +124,13 @@ function createFakePool(initialRows = {}, {
           return readQuery(sql);
         },
         async execute(sql, values) {
+          if (sql === "SELECT SUBSTRING(file_data, ?, ?) AS file_data FROM media_asset_blobs WHERE media_id = ?") {
+            const [start, length, mediaId] = values;
+            const row = database.media_asset_blobs.find((item) => item.media_id === mediaId);
+            return [[{
+              file_data: Buffer.from(row.file_data).subarray(start - 1, start - 1 + length),
+            }], []];
+          }
           const insertMatch = sql.match(/^INSERT INTO `([^`]+)` \((.+)\) VALUES/);
           if (!insertMatch) throw new Error(`Unexpected fake transaction statement: ${sql}`);
           const table = insertMatch[1];
@@ -103,6 +160,31 @@ async function createTestDirectory(t) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "seasonsights-database-backup-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
+}
+
+function makeMediaRows(bytes = Buffer.from("media-backup-test-bytes")) {
+  const mediaId = randomUUID();
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return {
+    asset: {
+      media_id: mediaId,
+      url_key: `${mediaId}.jpg`,
+      file_name: `${mediaId}.jpg`,
+      content_type: "image/jpeg",
+      media_type: "image",
+      byte_length: bytes.length,
+      sha256,
+      created_at: "2025-01-02 03:04:05.000",
+    },
+    blob: { media_id: mediaId, file_data: Buffer.from(bytes) },
+  };
+}
+
+function refreshChecksum(document) {
+  const payload = { ...document };
+  delete payload.checksum;
+  document.checksum = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  return document;
 }
 
 test("creates a timestamped backup, preserves schemas and verifies its checksum", async (t) => {
@@ -210,9 +292,9 @@ test("restores legacy backups without deleting analytics collected after their c
   const document = JSON.parse(await readFile(filePath, "utf8"));
   document.version = 1;
   delete document.tables.analytics_events;
-  const payload = { ...document };
-  delete payload.checksum;
-  document.checksum = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  delete document.tables.media_assets;
+  delete document.tables.media_asset_blobs;
+  refreshChecksum(document);
   await writeFile(filePath, JSON.stringify(document));
   pool.database.analytics_events.push({ id: 10, payload: { page: "/new" }, created_at: null });
   const analyticsBeforeRestore = clone(pool.database.analytics_events);
@@ -221,9 +303,132 @@ test("restores legacy backups without deleting analytics collected after their c
     directory,
     confirmation: `RESTORE ${backup.id}`,
   });
-
   assert.deepEqual(pool.database.analytics_events, analyticsBeforeRestore);
   assert.deepEqual(pool.database.destinations, [{ id: 1, payload: { title: "Backed up" }, created_at: null }]);
+});
+
+test("backs up and restores binary media with exact bytes and checksums", async (t) => {
+  const directory = await createTestDirectory(t);
+  const originalBytes = Buffer.alloc(256 * 1024 + 2);
+  for (let index = 0; index < originalBytes.length; index += 1) {
+    originalBytes[index] = index % 251;
+  }
+  const { asset, blob } = makeMediaRows(originalBytes);
+  const pool = createFakePool({
+    media_assets: [asset],
+    media_asset_blobs: [blob],
+  });
+  const backupInfo = await createDatabaseBackup(pool, { directory });
+  const backup = await readDatabaseBackup(backupInfo.id, { directory });
+  const binary = backup.tables.media_asset_blobs.rows[0].file_data;
+
+  assert.equal(backup.version, 3);
+  assert.equal(binary.encoding, "base64");
+  assert.equal(binary.byteLength, originalBytes.length);
+  assert.equal(binary.sha256, asset.sha256);
+  assert.deepEqual(Buffer.from(binary.data, "base64"), originalBytes);
+
+  const replacementBytes = Buffer.from("replacement-media");
+  const replacement = makeMediaRows(replacementBytes);
+  pool.database.media_assets = [{ ...replacement.asset, media_id: asset.media_id, url_key: asset.url_key }];
+  pool.database.media_assets[0].sha256 = createHash("sha256").update(replacementBytes).digest("hex");
+  pool.database.media_assets[0].byte_length = replacementBytes.length;
+  pool.database.media_asset_blobs = [{
+    media_id: asset.media_id,
+    file_data: replacementBytes,
+  }];
+
+  const result = await restoreDatabaseBackup(pool, backupInfo.id, {
+    directory,
+    confirmation: `RESTORE ${backupInfo.id}`,
+  });
+  assert.equal(result.mediaIncluded, true);
+  assert.equal(result.mediaRestored, true);
+  assert.equal(pool.database.media_assets[0].sha256, asset.sha256);
+  assert.deepEqual(pool.database.media_asset_blobs[0].file_data, originalBytes);
+});
+
+test("rejects corrupted and incomplete v3 binary data before changing tables", async (t) => {
+  const directory = await createTestDirectory(t);
+  const { asset, blob } = makeMediaRows();
+  const pool = createFakePool({
+    media_assets: [asset],
+    media_asset_blobs: [blob],
+    destinations: [{ id: 5, payload: { name: "unchanged" }, created_at: null }],
+  });
+  const backupInfo = await createDatabaseBackup(pool, { directory });
+  const filePath = path.join(directory, `${backupInfo.id}.json`);
+  const original = JSON.parse(await readFile(filePath, "utf8"));
+  const before = clone(pool.database);
+
+  const corrupted = clone(original);
+  corrupted.tables.media_asset_blobs.rows[0].file_data.data = Buffer.from(
+    "x".repeat(corrupted.tables.media_asset_blobs.rows[0].file_data.byteLength),
+  ).toString("base64");
+  refreshChecksum(corrupted);
+  await writeFile(filePath, JSON.stringify(corrupted));
+  await assert.rejects(readDatabaseBackup(backupInfo.id, { directory }), /binary checksum/);
+  await assert.rejects(
+    restoreDatabaseBackup(pool, backupInfo.id, {
+      directory,
+      confirmation: `RESTORE ${backupInfo.id}`,
+    }),
+    /binary checksum/,
+  );
+  assert.deepEqual(pool.database, before);
+
+  const incomplete = clone(original);
+  incomplete.tables.media_asset_blobs.rows = [];
+  refreshChecksum(incomplete);
+  await writeFile(filePath, JSON.stringify(incomplete));
+  await assert.rejects(readDatabaseBackup(backupInfo.id, { directory }), /incomplete or inconsistent/);
+  await assert.rejects(
+    restoreDatabaseBackup(pool, backupInfo.id, {
+      directory,
+      confirmation: `RESTORE ${backupInfo.id}`,
+    }),
+    /incomplete or inconsistent/,
+  );
+  assert.deepEqual(pool.database, before);
+});
+
+test("v1 and v2 restores leave current media tables untouched", async (t) => {
+  for (const version of [1, 2]) {
+    const directory = await createTestDirectory(t);
+    const { asset, blob } = makeMediaRows();
+    const pool = createFakePool({
+      media_assets: [asset],
+      media_asset_blobs: [blob],
+      destinations: [{ id: 1, payload: { title: "Backed up" }, created_at: null }],
+    });
+    const backupInfo = await createDatabaseBackup(pool, { directory });
+    const filePath = path.join(directory, `${backupInfo.id}.json`);
+    const legacy = JSON.parse(await readFile(filePath, "utf8"));
+    legacy.version = version;
+    delete legacy.tables.media_assets;
+    delete legacy.tables.media_asset_blobs;
+    if (version === 1) delete legacy.tables.analytics_events;
+    refreshChecksum(legacy);
+    await writeFile(filePath, JSON.stringify(legacy));
+
+    const currentBytes = Buffer.from(`current-media-v${version}`);
+    const currentSha256 = createHash("sha256").update(currentBytes).digest("hex");
+    pool.database.media_assets[0] = {
+      ...pool.database.media_assets[0],
+      byte_length: currentBytes.length,
+      sha256: currentSha256,
+    };
+    pool.database.media_asset_blobs[0].file_data = currentBytes;
+
+    const result = await restoreDatabaseBackup(pool, backupInfo.id, {
+      directory,
+      confirmation: `RESTORE ${backupInfo.id}`,
+    });
+    assert.equal(result.mediaIncluded, false);
+    assert.equal(result.mediaRestored, false);
+    assert.equal(pool.database.media_assets[0].sha256, currentSha256);
+    assert.deepEqual(pool.database.media_asset_blobs[0].file_data, currentBytes);
+  }
 });
 
 test("restores pre-notification lead backups with safe defaults for added status columns", async (t) => {
@@ -462,6 +667,31 @@ test("rolls back a restore if any row insert fails", async (t) => {
   const pool = createFakePool(originalRows, { failInsertTable: "destinations" });
   const backup = await createDatabaseBackup(createFakePool(originalRows), { directory });
   pool.database.destinations[0].payload.title = "Current before restore";
+  const before = clone(pool.database);
+
+  await assert.rejects(
+    restoreDatabaseBackup(pool, backup.id, {
+      directory,
+      confirmation: `RESTORE ${backup.id}`,
+    }),
+    /Simulated test database insert failure/,
+  );
+  assert.deepEqual(pool.database, before);
+});
+
+test("rolls back media metadata when binary restore insertion fails", async (t) => {
+  const directory = await createTestDirectory(t);
+  const sourceMedia = makeMediaRows(Buffer.from("backup-media"));
+  const currentMedia = makeMediaRows(Buffer.from("current-media"));
+  const pool = createFakePool({
+    media_assets: [currentMedia.asset],
+    media_asset_blobs: [currentMedia.blob],
+  }, { failInsertTable: "media_asset_blobs" });
+  const sourcePool = createFakePool({
+    media_assets: [sourceMedia.asset],
+    media_asset_blobs: [sourceMedia.blob],
+  });
+  const backup = await createDatabaseBackup(sourcePool, { directory });
   const before = clone(pool.database);
 
   await assert.rejects(

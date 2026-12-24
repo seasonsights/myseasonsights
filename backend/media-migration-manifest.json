@@ -1,0 +1,264 @@
+{
+  "sourceDirectory": "frontend/public/uploads",
+  "fileCount": 13,
+  "totalByteLength": 3562216,
+  "files": [
+    {
+      "fileName": "10caf58e-a870-419a-a877-1305d1e763bb.jpg",
+      "byteLength": 67739,
+      "mimeType": "image/jpeg",
+      "sha256": "2ae86b053a077ed311b68d59bda8f203b5d01edf160f8fe77c13f0d9c3cc44de",
+      "references": [
+        {
+          "source": "site_content:home",
+          "fieldPath": "$.slides[1].src"
+        },
+        {
+          "source": "hero_slides:home:home-1798102779187",
+          "fieldPath": "$.src"
+        }
+      ]
+    },
+    {
+      "fileName": "2320ab31-1520-43b3-b2fe-6d977c150324.mp4",
+      "byteLength": 1431556,
+      "mimeType": "video/mp4",
+      "sha256": "1690fba84c091383034a8e18ae43548ad5f00f1af2e4f77d56b1814d196f114c",
+      "references": [
+        {
+          "source": "site_content:home",
+          "fieldPath": "$.slides[0].src"
+        },
+        {
+          "source": "hero_slides:home:home-1798102892448",
+          "fieldPath": "$.src"
+        }
+      ]
+    },
+    {
+      "fileName": "29f0d11c-2c07-4f2e-aa24-3e0937045482.jpg",
+      "byteLength": 148505,
+      "mimeType": "image/jpeg",
+      "sha256": "7398aba5ebbd84d71eabc17a8c77d5c3bd09ccf165d47c8c78310b81c196bc46",
+      "references": [
+        {
+          "source": "destinations:destination-1798007876604",
+          "fieldPath": "$.gallery[2]"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "application_content:1",
+          "fieldPath": "$.destinations[0].gallery[2]"
+        }
+      ]
+    },
+    {
+      "fileName": "2d658a40-03c8-461d-b013-0b47b61744fe.jpg",
+      "byteLength": 57599,
+      "mimeType": "image/jpeg",
+      "sha256": "68e608df5449a6c3c4492f5261a32374765ca6be5617289674ee5e5736b2f1bf",
+      "references": [
+        {
+          "source": "site_content:pilgrimage",
+          "fieldPath": "$.hero.src"
+        },
+        {
+          "source": "site_content:pilgrimage",
+          "fieldPath": "$.slides[0].src"
+        },
+        {
+          "source": "hero_slides:pilgrimage:slide-1",
+          "fieldPath": "$.src"
+        }
+      ]
+    },
+    {
+      "fileName": "38e12ff6-2744-4dd9-8a4f-5e5a0ef75acb.jpg",
+      "byteLength": 148505,
+      "mimeType": "image/jpeg",
+      "sha256": "7398aba5ebbd84d71eabc17a8c77d5c3bd09ccf165d47c8c78310b81c196bc46",
+      "references": [
+        {
+          "source": "destinations:destination-1798007876604",
+          "fieldPath": "$.gallery[0]"
+        },
+        {
+          "source": "destinations:destination-1798007876604",
+          "fieldPath": "$.image"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "application_content:1",
+          "fieldPath": "$.destinations[0].gallery[0]"
+        },
+        {
+          "source": "application_content:1",
+          "fieldPath": "$.destinations[0].image"
+        }
+      ]
+    },
+    {
+      "fileName": "3e4fbf4f-6a65-4ec1-865a-2b7db5d47347.jpg",
+      "byteLength": 89731,
+      "mimeType": "image/jpeg",
+      "sha256": "c8770a8b81d76fb40e1ccb7f0a4071f20ae2298c383207bf0219536f7c9ecb9c",
+      "references": [
+        {
+          "source": "destinations:destination-1798007876604",
+          "fieldPath": "$.gallery[1]"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "application_content:1",
+          "fieldPath": "$.destinations[0].gallery[1]"
+        }
+      ]
+    },
+    {
+      "fileName": "51af9636-6268-4f6f-9eb7-e01cfc4a5c7b.jpg",
+      "byteLength": 47981,
+      "mimeType": "image/jpeg",
+      "sha256": "8953155d716667e94f4ed9dd2221f57cae4b1062fe4898bde7e1a3ad7eeebf2c",
+      "references": []
+    },
+    {
+      "fileName": "5dae53aa-e015-468a-8079-e92da9cd1cf2.jpg",
+      "byteLength": 273978,
+      "mimeType": "image/jpeg",
+      "sha256": "c2ebf0baf6aff3189109aa4992a0f4b00d27ff7a879f5ce216c566cb25bf7b0b",
+      "references": [
+        {
+          "source": "destinations:destination-1798007876604",
+          "fieldPath": "$.gallery[3]"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798007876604",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "application_content:1",
+          "fieldPath": "$.destinations[0].gallery[3]"
+        }
+      ]
+    },
+    {
+      "fileName": "7e451ab0-dcbd-4c63-b8ad-47df4f14b27b.jpg",
+      "byteLength": 24095,
+      "mimeType": "image/jpeg",
+      "sha256": "aff200215e4f5f10887ceb17a9251192fc1656476060fa025447019b5b24c753",
+      "references": [
+        {
+          "source": "destinations:destination-1798101196965",
+          "fieldPath": "$.gallery[2]"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.media"
+        }
+      ]
+    },
+    {
+      "fileName": "8b363955-4eec-4894-924f-fd3a4983712f.jpg",
+      "byteLength": 89731,
+      "mimeType": "image/jpeg",
+      "sha256": "c8770a8b81d76fb40e1ccb7f0a4071f20ae2298c383207bf0219536f7c9ecb9c",
+      "references": []
+    },
+    {
+      "fileName": "8ff84d32-e707-49fa-b91e-8b9f6dac171c.jpg",
+      "byteLength": 125749,
+      "mimeType": "image/jpeg",
+      "sha256": "7dbddac617a6edfad9feca03a6535953e15680c07d1823abd0392fd639b2e886",
+      "references": [
+        {
+          "source": "destinations:destination-1798101196965",
+          "fieldPath": "$.gallery[1]"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.media"
+        }
+      ]
+    },
+    {
+      "fileName": "a9a2afc1-3384-43be-b970-6cbbefeb347c.jpg",
+      "byteLength": 24095,
+      "mimeType": "image/jpeg",
+      "sha256": "aff200215e4f5f10887ceb17a9251192fc1656476060fa025447019b5b24c753",
+      "references": [
+        {
+          "source": "destinations:destination-1798101196965",
+          "fieldPath": "$.gallery[0]"
+        },
+        {
+          "source": "destinations:destination-1798101196965",
+          "fieldPath": "$.image"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.media"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.mediaUrl"
+        },
+        {
+          "source": "trip_media:destination:destination-1798101196965",
+          "fieldPath": "$.media"
+        }
+      ]
+    },
+    {
+      "fileName": "f1dddf24-3923-451a-a456-b481402e9237.mp4",
+      "byteLength": 1032952,
+      "mimeType": "video/mp4",
+      "sha256": "a2bf9ea8891c654b2915bb24e68c34d23a26097115719d89efec66dc5855e11f",
+      "references": []
+    }
+  ]
+}

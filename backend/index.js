@@ -13,6 +13,15 @@ import {
 } from "./adminPasswordReset.js";
 import { createAdminPasswordResetUrl } from "./adminPasswordResetUrl.js";
 import {
+  createMediaUploadHandler,
+  MAX_MEDIA_UPLOAD_BYTES,
+} from "./mediaUpload.js";
+import { createChunkedMediaUploadHandlers } from "./chunkedMediaUpload.js";
+import {
+  createPublicMediaHandler,
+  isImmutableMediaFilename,
+} from "./mediaDelivery.js";
+import {
   createMemoryAnalyticsRepository,
   normalizeAnalyticsFilters,
   validatePageView,
@@ -42,12 +51,24 @@ import {
   getTiDBBackupRetentionCount,
   getTiDBAdminCredential,
   getTiDBAdminProfile,
+  createTiDBAdminSession,
+  validateTiDBAdminSession,
+  revokeTiDBAdminSession,
+  revokeAllTiDBAdminSessions,
+  initiateTiDBMediaUpload,
+  storeTiDBMediaUploadChunk,
+  completeTiDBMediaUpload,
+  cancelTiDBMediaUpload,
+  cleanupAbandonedTiDBMediaUploads,
+  getTiDBMediaChunkById,
+  getTiDBMediaMetadataByUrlKey,
   isTiDBAdminLoginLocked,
   isTiDBConfigured,
   claimTiDBLeadNotification,
   listTiDBBackups,
   listTiDBLeads,
   readTiDBBackup,
+  streamTiDBBackup,
   recordTiDBAdminLoginFailure,
   restoreTiDBBackup,
   saveTiDBLead,
@@ -55,6 +76,7 @@ import {
   saveTiDBAdminProfile,
   saveTiDBAdminPasswordReset,
   saveTiDBAnalyticsPageView,
+  saveTiDBMedia,
 } from "./tidbStore.js";
 
 const backendDirectory = path.dirname(fileURLToPath(import.meta.url));
@@ -64,10 +86,6 @@ const app = express();
 const port = Number(process.env.PORT) || 4000;
 const isProduction = process.env.NODE_ENV === "production";
 const backupRetentionCount = getTiDBBackupRetentionCount();
-const backendInstanceCount = process.env.BACKEND_INSTANCE_COUNT;
-if (isProduction && backendInstanceCount !== "1") {
-  throw new Error("Production requires BACKEND_INSTANCE_COUNT=1 because Admin sessions are stored in process memory.");
-}
 
 function parseCorsOrigins(value, required) {
   if (!value?.trim()) {
@@ -88,6 +106,16 @@ function parseCorsOrigins(value, required) {
     }
   })) {
     throw new Error("CORS_ALLOWED_ORIGINS must be a comma-separated list of exact origins without paths or wildcards.");
+  }
+  for (const previewHost of [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]) {
+    if (previewHost) {
+      try {
+        const previewOrigin = new URL(`https://${previewHost}`).origin;
+        origins.push(previewOrigin);
+      } catch {
+        // Ignore an invalid runtime hostname.
+      }
+    }
   }
   return new Set(origins);
 }
@@ -153,13 +181,6 @@ const imageDirectory = path.resolve(backendDirectory, "../frontend/public/images
 const uploadDirectory = path.resolve(backendDirectory, "../frontend/public/uploads");
 let storedAdminCredential = null;
 let localAdminPasswordReset = null;
-const allowedUploads = {
-  "image/jpeg": { extension: "jpg", signature: (file) => file[0] === 0xff && file[1] === 0xd8 && file[2] === 0xff },
-  "image/png": { extension: "png", signature: (file) => file.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) },
-  "image/webp": { extension: "webp", signature: (file) => file.toString("ascii", 0, 4) === "RIFF" && file.toString("ascii", 8, 12) === "WEBP" },
-  "video/mp4": { extension: "mp4", signature: (file) => file.toString("ascii", 4, 8) === "ftyp" },
-  "video/webm": { extension: "webm", signature: (file) => file.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3])) },
-};
 
 await initializeContentStore();
 await initializeAdminCredentialStore();
@@ -177,7 +198,7 @@ app.use(cors({
     return callback(error);
   },
 }));
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "4mb" }));
 
 app.use((req, res, next) => {
   if (/^\/(?:admin(?:\/|$)|api\/admin(?:\/|$))/i.test(req.path)) {
@@ -430,28 +451,36 @@ const adminPasswordResetWorkflow = createAdminPasswordResetWorkflow({
   },
 });
 
-function requireAdmin(request, response, next) {
+async function requireAdmin(request, response, next) {
   const token = getCookie(request, cookieName);
-  const session = sessions.get(token);
-  if (!session || session.expiresAt <= Date.now()) {
-    if (token) sessions.delete(token);
+  if (!token) {
     return response.status(401).json({ error: "Please sign in to access the admin portal." });
+  }
+  try {
+    if (isTiDBConfigured()) {
+      const valid = await validateTiDBAdminSession(token);
+      if (!valid) {
+        return response.status(401).json({ error: "Please sign in to access the admin portal." });
+      }
+    } else {
+      const session = sessions.get(token);
+      if (!session || session.expiresAt <= Date.now()) {
+        if (token) sessions.delete(token);
+        return response.status(401).json({ error: "Please sign in to access the admin portal." });
+      }
+    }
+  } catch (error) {
+    return response.status(503).json({ error: "Session validation is temporarily unavailable." });
   }
   next();
 }
 
 function setSessionCookie(response, token, maxAge) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  const secure = process.env.NODE_ENV === "production" || process.env.VERCEL ? "; Secure" : "";
   response.setHeader(
     "Set-Cookie",
     `${cookieName}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${secure}`,
   );
-}
-
-function uploadHasValidSignature(type, file) {
-  const rule = allowedUploads[type];
-  if (!rule || file.length < 12) return false;
-  return rule.signature(file);
 }
 
 function asyncRoute(handler) {
@@ -459,6 +488,20 @@ function asyncRoute(handler) {
     Promise.resolve(handler(request, response, next)).catch(next);
   };
 }
+
+const handleMediaUpload = asyncRoute(createMediaUploadHandler({ storeMedia: saveTiDBMedia }));
+const chunkedMediaUploadHandlers = createChunkedMediaUploadHandlers({
+  initiateUpload: initiateTiDBMediaUpload,
+  storeChunk: storeTiDBMediaUploadChunk,
+  completeUpload: completeTiDBMediaUpload,
+  cancelUpload: cancelTiDBMediaUpload,
+  cleanupUploads: cleanupAbandonedTiDBMediaUploads,
+});
+const handlePublicMedia = asyncRoute(createPublicMediaHandler({
+  getMediaMetadata: getTiDBMediaMetadataByUrlKey,
+  readMediaChunk: getTiDBMediaChunkById,
+  isStorageConfigured: isTiDBConfigured,
+}));
 
 app.get("/api/health", asyncRoute(async (_req, res) => {
   if (isTiDBConfigured()) await checkTiDBHealth();
@@ -632,7 +675,9 @@ app.post("/api/admin/login", asyncRoute(async (req, res) => {
   if (isTiDBConfigured()) await clearTiDBAdminLoginFailures(clientKey);
   else loginAttempts.delete(clientKey);
   const token = randomBytes(32).toString("hex");
-  sessions.set(token, { expiresAt: Date.now() + sessionLifetime });
+  const expiresAt = new Date(Date.now() + sessionLifetime);
+  if (isTiDBConfigured()) await createTiDBAdminSession(token, expiresAt);
+  else sessions.set(token, { expiresAt: expiresAt.getTime() });
   setSessionCookie(res, token, sessionLifetime / 1000);
   return res.json({ authenticated: true });
 }));
@@ -703,9 +748,13 @@ app.post("/api/admin/password/reset", asyncRoute(async (req, res) => {
     adminName: storedAdminCredential?.adminName,
     adminEmail: storedAdminCredential?.adminEmail,
   });
-  sessions.clear();
-  if (isTiDBConfigured()) await clearAllTiDBAdminLoginFailures();
-  else loginAttempts.clear();
+  if (isTiDBConfigured()) {
+    await revokeAllTiDBAdminSessions();
+    await clearAllTiDBAdminLoginFailures();
+  } else {
+    sessions.clear();
+    loginAttempts.clear();
+  }
   return res.json({ updated: true });
 }));
 
@@ -748,10 +797,16 @@ app.put("/api/admin/password", requireAdmin, async (req, res) => {
   try {
     if (isTiDBConfigured()) await clearAllTiDBAdminLoginFailures();
     await saveAdminPassword(newPassword);
-    sessions.clear();
-    if (!isTiDBConfigured()) loginAttempts.clear();
     const token = randomBytes(32).toString("hex");
-    sessions.set(token, { expiresAt: Date.now() + sessionLifetime });
+    const expiresAt = new Date(Date.now() + sessionLifetime);
+    if (isTiDBConfigured()) {
+      await revokeAllTiDBAdminSessions();
+      await createTiDBAdminSession(token, expiresAt);
+    } else {
+      sessions.clear();
+      loginAttempts.clear();
+      sessions.set(token, { expiresAt: expiresAt.getTime() });
+    }
     setSessionCookie(res, token, sessionLifetime / 1000);
     return res.json({ updated: true });
   } catch (error) {
@@ -760,12 +815,16 @@ app.put("/api/admin/password", requireAdmin, async (req, res) => {
   }
 });
 
-app.post("/api/admin/logout", (req, res) => {
+app.post("/api/admin/logout", asyncRoute(async (req, res) => {
   const token = getCookie(req, cookieName);
-  if (token) sessions.delete(token);
+  if (isTiDBConfigured()) {
+    if (token) await revokeTiDBAdminSession(token);
+  } else if (token) {
+    sessions.delete(token);
+  }
   setSessionCookie(res, "", 0);
   res.json({ authenticated: false });
-});
+}));
 
 app.get("/api/admin/content", requireAdmin, asyncRoute(async (_req, res) => {
   res.json(await readContent());
@@ -838,11 +897,13 @@ app.post("/api/admin/database-backups", requireAdmin, asyncRoute(async (_req, re
 }));
 
 app.get("/api/admin/database-backups/:id/download", requireAdmin, asyncRoute(async (req, res) => {
-  const backup = await readTiDBBackup(req.params.id);
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Content-Disposition", `attachment; filename="${backup.id}.json"`);
+  res.setHeader("Content-Disposition", `attachment; filename="${req.params.id}.json"`);
   res.setHeader("Cache-Control", "no-store");
-  res.send(JSON.stringify(backup));
+  const backup = await streamTiDBBackup(req.params.id, async (chunk) => {
+    if (!res.write(chunk)) await new Promise((resolve) => res.once("drain", resolve));
+  });
+  res.end();
 }));
 
 app.post("/api/admin/database-backups/:id/restore", requireAdmin, asyncRoute(async (req, res) => {
@@ -869,35 +930,50 @@ app.put("/api/admin/content", requireAdmin, async (req, res) => {
 app.post(
   "/api/admin/uploads",
   requireAdmin,
-  express.raw({ type: () => true, limit: "25mb" }),
-  async (req, res) => {
-    const mimeType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
-    const file = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-    if (!uploadHasValidSignature(mimeType, file)) {
-      return res.status(400).json({
-        error: "Choose a valid JPEG, PNG, WebP, MP4 or WebM file.",
-      });
-    }
-
-    try {
-      const { extension } = allowedUploads[mimeType];
-      const filename = `${randomUUID()}.${extension}`;
-      await mkdir(uploadDirectory, { recursive: true });
-      await writeFile(path.join(uploadDirectory, filename), file, { flag: "wx" });
-      return res.status(201).json({ url: `/uploads/${filename}`, mimeType });
-    } catch (error) {
-      console.error("Media upload failed:", error.message);
-      return res.status(500).json({ error: "The media file could not be saved." });
-    }
-  },
+  express.raw({ type: () => true, limit: MAX_MEDIA_UPLOAD_BYTES }),
+  handleMediaUpload,
 );
+
+app.post(
+  "/api/admin/uploads/init",
+  requireAdmin,
+  express.json({ limit: "64kb" }),
+  asyncRoute(chunkedMediaUploadHandlers.initiate),
+);
+
+app.post(
+  "/api/admin/uploads/chunk",
+  requireAdmin,
+  express.json({ limit: "4mb" }),
+  asyncRoute(chunkedMediaUploadHandlers.chunk),
+);
+
+app.post(
+  "/api/admin/uploads/complete",
+  requireAdmin,
+  express.json({ limit: "64kb" }),
+  asyncRoute(chunkedMediaUploadHandlers.complete),
+);
+
+app.delete(
+  "/api/admin/uploads/:uploadId",
+  requireAdmin,
+  asyncRoute(chunkedMediaUploadHandlers.cancel),
+);
+
+app.route("/uploads/:filename")
+  .head(handlePublicMedia)
+  .get(handlePublicMedia);
 
 app.use(
   "/uploads",
   express.static(uploadDirectory, {
     index: false,
-    setHeaders(response) {
+    setHeaders(response, filePath) {
       response.setHeader("X-Content-Type-Options", "nosniff");
+      if (isImmutableMediaFilename(path.basename(filePath))) {
+        response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      }
     },
   }),
 );
@@ -1035,11 +1111,14 @@ app.use((err, _req, res, _next) => {
   });
 });
 
-const server = app.listen(port, () => {
-  console.log(`SeasonSights API listening on port ${port}`);
-});
+export { app };
 
-const shutdown = createGracefulShutdown(server, closeTiDB);
+if (!process.env.VERCEL) {
+  const server = app.listen(port, () => {
+    console.log(`SeasonSights API listening on port ${port}`);
+  });
 
-process.once("SIGINT", () => { void shutdown("SIGINT"); });
-process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+  const shutdown = createGracefulShutdown(server, closeTiDB);
+  process.once("SIGINT", () => { void shutdown("SIGINT"); });
+  process.once("SIGTERM", () => { void shutdown("SIGTERM"); });
+}
