@@ -226,6 +226,7 @@ export async function initializeContentStore() {
   const useTiDB = await initializeTiDB();
   if (useTiDB) {
     let stored = await loadTiDBRelationalContent();
+    let contentChanged = false;
     const hasRelationalContent = [
       stored.destinations,
       stored.pilgrimages,
@@ -238,9 +239,12 @@ export async function initializeContentStore() {
         states: indianStates,
         attractions: stateAttractions,
       });
+      contentChanged = true;
     }
-    await seedMissingTiDBContent(siteContent, packages);
-    stored = await loadTiDBRelationalContent();
+    const seeded = await seedMissingTiDBContent(siteContent, packages);
+    if (contentChanged || seeded.siteContentRows > 0 || seeded.packageLinksSeeded > 0) {
+      stored = await loadTiDBRelationalContent();
+    }
     currentContent = validateContent(stored);
     contentLoadedAt = Date.now();
     return currentContent;

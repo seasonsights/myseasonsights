@@ -46,6 +46,73 @@ let publicContentRequest = null;
 let volatileVisitorId = "";
 let volatileSessionId = "";
 const publicContentCacheMs = 10_000;
+const defaultLogoUrl = "/images/season-sights-logo.jpeg";
+const defaultBranding = {
+  wordmark: "SeasonSights",
+  wordmarkAccent: "Sights",
+  logoUrl: defaultLogoUrl,
+  logoAlt: "SeasonSights — Every Season Has a Story",
+  headerCta: "Plan Your Trip",
+};
+const defaultNavigationLabels = {
+  home: "Home",
+  domestic: "Domestic",
+  pilgrimage: "Pilgrimage",
+  about: "About",
+  contact: "Contact",
+};
+const initialHomeSlide = {
+  alt: "Scenic India landscape",
+  eyebrow: "Thoughtful journeys across India",
+  title: "Discover India, your way",
+  copy: "Explore thoughtfully planned journeys, made for every season.",
+};
+const initialDomesticHero = {
+  eyebrow: "Discover India",
+  title: "Explore Domestic Journeys",
+  copy: "Find thoughtfully planned escapes across India's landscapes and culture.",
+};
+const initialPilgrimageHero = {
+  eyebrow: "Meaningful journeys",
+  title: "Pilgrimage Tours",
+  copy: "Explore India's sacred destinations with a thoughtfully planned journey.",
+};
+const initialHomePresentation = {
+  domesticAction: "Explore Domestic Trips",
+  pilgrimageHeroAction: "Pilgrimage Journeys",
+  packagesEyebrow: "Thoughtfully curated",
+  packagesTitle: "Journeys made for every season",
+  packagesAction: "Why travel with us?",
+  destinationsEyebrow: "Curated Indian escapes",
+  destinationsTitle: "Explore India",
+  destinationsAction: "Explore domestic trips",
+  searchResultsEyebrow: "Trips matching {searchLabel}",
+  pilgrimageEyebrow: "Sacred journeys",
+  pilgrimageTitle: "Meaningful Pilgrimage Tours",
+  pilgrimageCopy: "Thoughtfully planned journeys to India's sacred destinations.",
+  pilgrimageAction: "Explore pilgrimage tours",
+  regionsEyebrow: "Explore India",
+  regionsTitle: "Journeys across every region",
+  seasonsEyebrow: "Plan your season",
+  seasonsTitle: "Travel at the right time",
+  whyTitle: "Travel thoughtfully with SeasonSights",
+  contactTitle: "Let's plan your next journey",
+  contactCopy: "Tell us what you have in mind and our travel team will help you plan.",
+};
+const initialDomesticPresentation = {
+  listEyebrow: "Curated domestic journeys",
+  listTitle: "Explore trips across India",
+  searchEyebrow: "Search results for {search}",
+  searchTitle: "{count} trips found",
+  promoEyebrow: "Looking for a meaningful escape?",
+  promoTitle: "Discover a pilgrimage journey",
+  promoCopy: "Explore thoughtfully planned visits to India's sacred destinations.",
+  promoAction: "Explore pilgrimage",
+};
+const initialPilgrimagePresentation = {
+  listEyebrow: "Meaningful journeys",
+  listTitle: "Explore pilgrimage tours",
+};
 
 function createAnalyticsId() {
   if (typeof globalThis.crypto?.randomUUID === "function") return globalThis.crypto.randomUUID();
@@ -687,6 +754,9 @@ function HeroMedia({
   onError,
   priority = false,
 }) {
+  if (!src) {
+    return <div className={`${className} hero-media-placeholder`} aria-hidden="true" />;
+  }
   if (mediaType === "video") {
     const video = parseHeroVideoUrl(src, { loop: videoLoop });
     if (!video.valid) {
@@ -953,13 +1023,13 @@ function DestinationGrid({ places, onOpenTrip }) {
   );
 }
 
-function StateFilter({ id, states, trips, selectedState, onChange }) {
+function StateFilter({ id, states, trips, selectedState, onChange, loading }) {
   const visibleCount = trips.filter((trip) => !selectedState || trip.state === selectedState).length;
   return (
     <div className="region-filter-bar">
       <label htmlFor={id}>Filter by state</label>
       <select id={id} value={selectedState} onChange={(event) => onChange(event.target.value)}>
-        <option value="">All states ({trips.length})</option>
+        <option value="">{loading ? "Loading trips…" : `All states (${trips.length})`}</option>
         {states.map((state) => (
           <option value={state} key={state}>
             {state} ({trips.filter((trip) => trip.state === state).length})
@@ -967,10 +1037,23 @@ function StateFilter({ id, states, trips, selectedState, onChange }) {
         ))}
       </select>
       <span aria-live="polite">
-        {visibleCount} {visibleCount === 1 ? "trip" : "trips"}
+        {loading ? "Loading trips…" : `${visibleCount} ${visibleCount === 1 ? "trip" : "trips"}`}
       </span>
     </div>
   );
+}
+
+function CollectionLoading({ label }) {
+  return (
+    <p className="collection-loading" role="status" aria-live="polite">
+      <span className="collection-loading-indicator" aria-hidden="true" />
+      Loading {label}…
+    </p>
+  );
+}
+
+function CollectionEmpty({ message }) {
+  return <p className="empty-results">{message}</p>;
 }
 
 function PilgrimageGrid({ trips, onOpenTrip }) {
@@ -1207,6 +1290,7 @@ function App() {
     siteContent: null,
   });
   const [loadError, setLoadError] = useState("");
+  const isContentLoading = !data.siteContent && !loadError;
   const [destination, setDestination] = useState("");
   const [month, setMonth] = useState("");
   const [travelers, setTravelers] = useState("2 Adults");
@@ -1411,20 +1495,22 @@ function App() {
     () => buildHeroSlideQueue(data.siteContent?.home?.slides || []),
     [data.siteContent?.home?.slides],
   );
-  const activeHomeSlide = homeSlides[homeSlideIndex] || homeSlides[0] || {};
-  const branding = data.siteContent?.branding || {};
+  const activeHomeSlide = homeSlides[homeSlideIndex] || homeSlides[0] || initialHomeSlide;
+  const branding = data.siteContent?.branding || defaultBranding;
   const presentation = data.siteContent?.presentation || {};
-  const homePresentation = presentation.home || {};
+  const homePresentation = { ...initialHomePresentation, ...presentation.home };
+  const domesticPresentation = { ...initialDomesticPresentation, ...presentation.domestic };
+  const pilgrimagePresentation = { ...initialPilgrimagePresentation, ...presentation.pilgrimage };
   const regionPresentation = presentation.region || {};
   const seasonPresentation = presentation.season || {};
-  const brandWordmark = branding.wordmark || "";
+  const brandWordmark = branding.wordmark || defaultBranding.wordmark;
   const brandAccent = branding.wordmarkAccent || "";
   const brandAccentIndex = brandAccent ? brandWordmark.lastIndexOf(brandAccent) : -1;
   const advanceHomeSlide = () => {
     if (homeSlides.length > 1) setHomeSlideIndex((index) => (index + 1) % homeSlides.length);
   };
-  const domesticHero = data.siteContent?.domestic?.hero || {};
-  const pilgrimageHero = data.siteContent?.pilgrimage?.hero || {};
+  const domesticHero = data.siteContent?.domestic?.hero || initialDomesticHero;
+  const pilgrimageHero = data.siteContent?.pilgrimage?.hero || initialPilgrimageHero;
   const aboutContent = data.siteContent?.about || {};
   const contactContent = data.siteContent?.contact || {};
   const contactFormFields = Array.isArray(contactContent.formFields) ? contactContent.formFields : [];
@@ -1586,11 +1672,11 @@ function App() {
         </div>
       )}
       <header className="site-header">
-        <a className="brand" href="/" aria-label={branding.wordmark}>
+        <a className="brand" href="/" aria-label={brandWordmark}>
           <img
             className="brand-logo"
-            src={branding.logoUrl}
-            alt={branding.logoAlt}
+            src={branding.logoUrl || defaultLogoUrl}
+            alt={branding.logoAlt || defaultBranding.logoAlt}
             width="230"
             height="62"
             loading="eager"
@@ -1611,7 +1697,7 @@ function App() {
               href={path}
               onClick={() => setMenuOpen(false)}
             >
-              {presentation.navigation?.[key]}
+              {presentation.navigation?.[key] || defaultNavigationLabels[key]}
             </a>
           ))}
         </nav>
@@ -1634,7 +1720,7 @@ function App() {
             <UserRound size={18} />
           </button>
           <a className="button button-orange header-cta" href="/contact#trip-plan">
-            <Plane size={15} /> {branding.headerCta}
+            <Plane size={15} /> {branding.headerCta || defaultBranding.headerCta}
           </a>
         </div>
         {searchOpen && (
@@ -1775,6 +1861,15 @@ function App() {
                 </span>
               </a>
             ))}
+            {!data.packages.length && (
+              isContentLoading ? (
+                <CollectionLoading label="featured packages" />
+              ) : loadError ? (
+                <CollectionEmpty message="Featured packages could not be loaded. Please try again." />
+              ) : (
+                <CollectionEmpty message="No featured packages are available yet." />
+              )
+            )}
           </div>
         </section>
 
@@ -1790,6 +1885,10 @@ function App() {
             />
             {filteredDestinations.length ? (
               <DestinationGrid places={filteredDestinations} onOpenTrip={openTrip} />
+            ) : isContentLoading ? (
+              <CollectionLoading label="destinations" />
+            ) : loadError ? (
+              <CollectionEmpty message="Destination trips could not be loaded. Please try again." />
             ) : (
               <div className="empty-results">
                 No exact match for that search yet. Try another destination or browse all packages.
@@ -1826,7 +1925,15 @@ function App() {
                 {homePresentation.pilgrimageAction} <ArrowRight size={15} />
               </a>
             </div>
-            <PilgrimageGrid trips={data.pilgrimages} onOpenTrip={openTrip} />
+            {data.pilgrimages.length ? (
+              <PilgrimageGrid trips={data.pilgrimages} onOpenTrip={openTrip} />
+            ) : isContentLoading ? (
+              <CollectionLoading label="pilgrimage packages" />
+            ) : loadError ? (
+              <CollectionEmpty message="Pilgrimage packages could not be loaded. Please try again." />
+            ) : (
+              <CollectionEmpty message="No pilgrimage packages are available yet." />
+            )}
           </div>
         </section>
 
@@ -1850,6 +1957,15 @@ function App() {
                   <span className="region-go" aria-hidden="true"><ArrowUpRight size={14} /></span>
                 </a>
               ))}
+              {!data.regions.length && (
+                isContentLoading ? (
+                  <CollectionLoading label="travel regions" />
+                ) : loadError ? (
+                  <CollectionEmpty message="Travel regions could not be loaded. Please try again." />
+                ) : (
+                  <CollectionEmpty message="No travel regions are available yet." />
+                )
+              )}
             </div>
           </div>
           <div className="seasons-column">
@@ -1877,6 +1993,15 @@ function App() {
                   <small>{season.places}</small>
                 </a>
               ))}
+              {!data.seasons.length && (
+                isContentLoading ? (
+                  <CollectionLoading label="seasonal guides" />
+                ) : loadError ? (
+                  <CollectionEmpty message="Seasonal guides could not be loaded. Please try again." />
+                ) : (
+                  <CollectionEmpty message="No seasonal guides are available yet." />
+                )
+              )}
             </div>
           </div>
         </section>
@@ -1936,9 +2061,14 @@ function App() {
                 trips={regionDestinations}
                 selectedState={selectedState}
                 onChange={setSelectedState}
+                loading={isContentLoading}
               />
-              {visibleRegionDestinations.length ? (
+                {visibleRegionDestinations.length ? (
                 <DestinationGrid places={visibleRegionDestinations} onOpenTrip={openTrip} />
+                ) : isContentLoading ? (
+                  <CollectionLoading label="regional trips" />
+                ) : loadError ? (
+                  <CollectionEmpty message="Regional trips could not be loaded. Please try again." />
               ) : (
                 <p className="empty-results">No trips are available for this state yet.</p>
               )}
@@ -1986,6 +2116,7 @@ function App() {
                 trips={seasonTrips}
                 selectedState={selectedState}
                 onChange={setSelectedState}
+                loading={isContentLoading}
               />
               {visibleSeasonTrips.length ? (
                 seasonPage.id === "spiritual" ? (
@@ -1993,12 +2124,16 @@ function App() {
                 ) : (
                   <DestinationGrid places={visibleSeasonTrips} onOpenTrip={openTrip} />
                 )
+              ) : isContentLoading ? (
+                <CollectionLoading label={seasonPage.id === "spiritual" ? "pilgrimage journeys" : "seasonal trips"} />
+              ) : loadError ? (
+                <CollectionEmpty message="Trips could not be loaded. Please try again." />
               ) : (
                 <p className="empty-results">
                   {seasonTrips.length
                     ? "No trips are available for this state."
                     : seasonPage.id === "spiritual"
-                      ? "Sacred journeys are loading. Please try again shortly."
+                      ? "No sacred journeys are available yet."
                       : "No seasonal trips are available yet."}
                 </p>
               )}
@@ -2031,11 +2166,13 @@ function App() {
           <section className="interior-content page-width">
             <SectionHeading
               eyebrow={routeSearch
-                ? formatCopy(presentation.domestic?.searchEyebrow, { search: routeSearch })
-                : presentation.domestic?.listEyebrow}
+                ? formatCopy(domesticPresentation.searchEyebrow, { search: routeSearch })
+                : domesticPresentation.listEyebrow}
               title={routeSearch
-                ? formatCopy(presentation.domestic?.searchTitle, { count: visibleDomesticTrips.length })
-                : presentation.domestic?.listTitle}
+                ? isContentLoading
+                  ? `Searching for ${routeSearch}…`
+                  : formatCopy(domesticPresentation.searchTitle, { count: visibleDomesticTrips.length })
+                : domesticPresentation.listTitle}
               action={routeSearch || domesticState ? "Show all trips" : undefined}
               onAction={routeSearch || domesticState ? () => {
                 setDomesticState("");
@@ -2048,9 +2185,16 @@ function App() {
               trips={pageDestinations}
               selectedState={domesticState}
               onChange={setDomesticState}
+              loading={isContentLoading}
             />
             {!data.destinations.length ? (
-              <p className="empty-results">Domestic trips are loading. Please try again shortly.</p>
+              isContentLoading ? (
+                <CollectionLoading label="domestic trips" />
+              ) : loadError ? (
+                <CollectionEmpty message="Domestic trips could not be loaded. Please try again." />
+              ) : (
+                <CollectionEmpty message="No domestic trips are available yet." />
+              )
             ) : visibleDomesticTrips.length ? (
               <DestinationGrid places={visibleDomesticTrips} onOpenTrip={openTrip} />
             ) : (
@@ -2062,11 +2206,11 @@ function App() {
           <section className="interior-promo">
             <div className="page-width interior-promo-inner">
               <div>
-                <p className="eyebrow">{presentation.domestic?.promoEyebrow}</p>
-                <h2>{presentation.domestic?.promoTitle}</h2>
-                <p>{presentation.domestic?.promoCopy}</p>
+                <p className="eyebrow">{domesticPresentation.promoEyebrow}</p>
+                <h2>{domesticPresentation.promoTitle}</h2>
+                <p>{domesticPresentation.promoCopy}</p>
               </div>
-              <a className="button button-orange" href="/pilgrimage">{presentation.domestic?.promoAction} <ArrowRight size={15} /></a>
+              <a className="button button-orange" href="/pilgrimage">{domesticPresentation.promoAction} <ArrowRight size={15} /></a>
             </div>
           </section>
         </main>
@@ -2087,10 +2231,10 @@ function App() {
           />
           <section className="interior-content pilgrimage-page-content page-width">
             <SectionHeading
-              eyebrow={presentation.pilgrimage?.listEyebrow}
+              eyebrow={pilgrimagePresentation.listEyebrow}
               title={pilgrimageState
-                ? formatCopy(presentation.pilgrimage?.filteredTitle, { state: pilgrimageState })
-                : presentation.pilgrimage?.listTitle}
+                ? formatCopy(pilgrimagePresentation.filteredTitle, { state: pilgrimageState })
+                : pilgrimagePresentation.listTitle}
               action={pilgrimageState || pilgrimageAttraction ? "Clear filters" : undefined}
               onAction={pilgrimageState || pilgrimageAttraction ? () => {
                 setPilgrimageState("");
@@ -2107,7 +2251,7 @@ function App() {
                   setPilgrimageAttraction("");
                 }}
               >
-                <option value="">All states ({data.pilgrimages.length})</option>
+                <option value="">{isContentLoading ? "Loading packages…" : `All states (${data.pilgrimages.length})`}</option>
                 {pilgrimageStates.map((state) => (
                   <option value={state} key={state}>
                     {state} ({data.pilgrimages.filter((trip) => trip.state === state).length})
@@ -2124,14 +2268,22 @@ function App() {
                 <option value="">{pilgrimageState ? "All attractions in state" : "Choose a state first"}</option>
                 {pilgrimageAttractionOptions.map((place) => <option value={place} key={place}>{place}</option>)}
               </select>
-              <span aria-live="polite">{visiblePilgrimages.length} {visiblePilgrimages.length === 1 ? "package" : "packages"}</span>
+              <span aria-live="polite">{isContentLoading
+                ? "Loading packages…"
+                : `${visiblePilgrimages.length} ${visiblePilgrimages.length === 1 ? "package" : "packages"}`}</span>
             </div>
             {data.pilgrimages.length && visiblePilgrimages.length ? (
               <PilgrimageGrid trips={visiblePilgrimages} onOpenTrip={openTrip} />
             ) : data.pilgrimages.length ? (
               <p className="empty-results">No pilgrimage packages match this attraction yet.</p>
             ) : (
-              <p className="empty-results">Pilgrimage trips are loading. Please try again shortly.</p>
+              isContentLoading ? (
+                <CollectionLoading label="pilgrimage packages" />
+              ) : loadError ? (
+                <CollectionEmpty message="Pilgrimage packages could not be loaded. Please try again." />
+              ) : (
+                <CollectionEmpty message="No pilgrimage packages are available yet." />
+              )
             )}
           </section>
         </main>

@@ -19,6 +19,16 @@ The public and Admin builds are combined into `dist` by `npm run build:vercel`.
 
 The TiDB pool is initialized once per warm process and table initialization is idempotent.
 
+## Public page loading
+
+The public app renders its header, preloaded local JPEG logo, hero copy, and collection loading indicators before `/api/public-content` completes. Pending trip collections display a loading state rather than a zero-trip count; loaded API content replaces the temporary hero and collection state.
+
+The logo preload and default branding use the existing `frontend/public/images/season-sights-logo.jpeg` asset. Hero image elements use a local gradient behind the image while it loads. Public API ETag revalidation and the existing short in-process content cache are unchanged.
+
+TiDB relational content reads now run concurrently, and startup reloads the content only when migration or default seeding actually changed rows. This reduces serial database work without adding a longer-lived client cache. Direct public routes continue to serve the same Vite SPA entry.
+
+The deployed site was observed returning `/api/public-content` in about 2.4–2.5 seconds during the investigation; Vercel function logs were not available, so cold-start variability and the reported ~10-second cases were not independently confirmed. No production deployment or database changes were made for this optimization.
+
 ## Admin sessions
 
 The `admin_sessions` table is initialized by the existing TiDB startup migration.

@@ -1092,29 +1092,37 @@ export async function loadTiDBRelationalContent() {
     throw new Error("TiDB must be initialized before reading relational content.");
   }
   const collectionTables = ["destinations", "pilgrimages", "packages", "regions", "seasons"];
-  const result = {};
-  for (const table of collectionTables) {
-    const [rows] = await pool.query(`SELECT id, record_json FROM ${table} ORDER BY sort_order, id`.replace(
-      " ORDER BY sort_order, id",
-      table === "packages" ? " ORDER BY sort_order, id" : " ORDER BY id",
-    ));
-    result[table] = rows.map((row) => {
-      const record = parseJson(row.record_json);
-      if (!record || typeof record !== "object" || Array.isArray(record)) {
-        throw new Error(`Relational ${table} record "${row.id}" is missing its full JSON payload.`);
-      }
-      return record;
-    });
-  }
-
-  const [priceRows] = await pool.query(
-    `SELECT trip_type, trip_id, option_key, price_basis, base_price, discount_percent, price_json
-     FROM trip_prices`,
-  );
-  const [mediaRows] = await pool.query(
-    `SELECT trip_type, trip_id, media_role, media_type, media_url, sort_order, media_json
-     FROM trip_media`,
-  );
+  const [collectionEntries, [priceRows], [mediaRows], [siteRows], [slideRows]] = await Promise.all([
+    Promise.all(collectionTables.map(async (table) => {
+      const orderBy = table === "packages" ? "sort_order, id" : "id";
+      const [rows] = await pool.query(
+        `SELECT id, record_json FROM ${table} ORDER BY ${orderBy}`,
+      );
+      return [table, rows.map((row) => {
+        const record = parseJson(row.record_json);
+        if (!record || typeof record !== "object" || Array.isArray(record)) {
+          throw new Error(`Relational ${table} record "${row.id}" is missing its full JSON payload.`);
+        }
+        return record;
+      })];
+    })),
+    pool.query(
+      `SELECT trip_type, trip_id, option_key, price_basis, base_price, discount_percent, price_json
+       FROM trip_prices`,
+    ),
+    pool.query(
+      `SELECT trip_type, trip_id, media_role, media_type, media_url, sort_order, media_json
+       FROM trip_media`,
+    ),
+    pool.execute(
+      "SELECT content_key, content_json FROM site_content WHERE content_key NOT IN (?, ?) ORDER BY content_key",
+      [referenceContentKeys.states, referenceContentKeys.attractions],
+    ),
+    pool.query(
+      `SELECT page_key, slide_id, position, slide_json FROM hero_slides ORDER BY page_key, position`,
+    ),
+  ]);
+  const result = Object.fromEntries(collectionEntries);
   const pricesByType = new Map();
   for (const row of priceRows) {
     if (!pricesByType.has(row.trip_type)) pricesByType.set(row.trip_type, []);
@@ -1139,14 +1147,7 @@ export async function loadTiDBRelationalContent() {
     );
   }
 
-  const [siteRows] = await pool.execute(
-    "SELECT content_key, content_json FROM site_content WHERE content_key NOT IN (?, ?) ORDER BY content_key",
-    [referenceContentKeys.states, referenceContentKeys.attractions],
-  );
   result.siteContent = Object.fromEntries(siteRows.map((row) => [row.content_key, parseJson(row.content_json)]));
-  const [slideRows] = await pool.query(
-    `SELECT page_key, slide_id, position, slide_json FROM hero_slides ORDER BY page_key, position`,
-  );
   applyHeroSlides(result.siteContent, slideRows);
   return result;
 }
