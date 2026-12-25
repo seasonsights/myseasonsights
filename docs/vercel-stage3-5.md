@@ -41,6 +41,14 @@ The `admin_sessions` table is initialized by the existing TiDB startup migration
 - Local development still has a process-local fallback.
 - TiDB-enabled Serverless requests use shared TiDB sessions.
 
+## TiDB-managed Admin credentials
+
+The `admin_credentials` migration adds nullable `login_id VARCHAR(120)` and a unique index. On startup, if `ADMIN_LOGIN_ID` is set, it is copied with a parameterized update only into the existing `id = 1` row when that field is null or blank. A populated database login ID is never overwritten. The migration is additive and idempotent; it does not change existing password hashes, salts, reset state, or sessions. The unique index rejects duplicate IDs according to the TiDB column collation.
+
+When no credential row exists, the first TiDB startup can bootstrap one from both `ADMIN_LOGIN_ID` and a valid `ADMIN_PASSWORD`; only the generated scrypt salt/hash and login ID are stored. Once an existing credential has its login ID populated and login is verified, both variables can be removed from Vercel. They are not needed for TiDB-backed runtime login. `ADMIN_PASSWORD` is not used as a TiDB login fallback. Without TiDB, the local development credential-file behavior remains available.
+
+Login reads the login ID and password hash from TiDB for each attempt. The authenticated profile API can change `login_id`, display name, and recovery email; database uniqueness failures return HTTP 409 and invalid/missing login IDs return HTTP 400. Password changes preserve the current database login ID. Credential responses never include password hashes or salts.
+
 The live migration was tested against the isolated database named `seasonsights`; the disposable test session was deleted.
 
 ## Media
@@ -161,8 +169,8 @@ Backend:
 - `TIDB_PASSWORD`
 - `TIDB_DATABASE`
 - `TIDB_CONNECTION_LIMIT`
-- `ADMIN_LOGIN_ID`
-- `ADMIN_PASSWORD`
+- `ADMIN_LOGIN_ID` (one-time migration/backfill or initial bootstrap only; remove after verifying the TiDB row)
+- `ADMIN_PASSWORD` (one-time initial TiDB credential bootstrap only; remove after verifying login)
 - `ADMIN_NAME`
 - `ADMIN_EMAIL`
 - `ADMIN_CREDENTIAL_PATH`

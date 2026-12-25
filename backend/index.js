@@ -250,6 +250,9 @@ function normalizeAdminCredential(credential) {
   const defaults = getDefaultAdminProfile();
   return {
     ...credential,
+    loginId: typeof credential.loginId === "string" && credential.loginId.trim()
+      ? credential.loginId.trim()
+      : process.env.ADMIN_LOGIN_ID?.trim() || "",
     adminName: typeof credential.adminName === "string" && credential.adminName.trim()
       ? credential.adminName.trim()
       : defaults.name,
@@ -261,7 +264,19 @@ function normalizeAdminCredential(credential) {
 
 async function initializeAdminCredentialStore() {
   if (isTiDBConfigured()) {
-    const stored = await getTiDBAdminCredential();
+    let stored = await getTiDBAdminCredential();
+    if (
+      !stored &&
+      process.env.ADMIN_LOGIN_ID?.trim() &&
+      typeof process.env.ADMIN_PASSWORD === "string" &&
+      process.env.ADMIN_PASSWORD.length >= 12
+    ) {
+      await saveTiDBAdminCredential(normalizeAdminCredential({
+        ...createAdminPasswordCredential(process.env.ADMIN_PASSWORD),
+        loginId: process.env.ADMIN_LOGIN_ID,
+      }));
+      stored = await getTiDBAdminCredential();
+    }
     if (stored) {
       if (
         stored.algorithm !== "scrypt" ||
@@ -271,8 +286,8 @@ async function initializeAdminCredentialStore() {
         throw new Error("Stored Admin credential data is invalid.");
       }
       storedAdminCredential = normalizeAdminCredential(stored);
-      return;
     }
+    return;
   }
 
   try {
@@ -346,12 +361,14 @@ function isRecentDuplicateLead(existing, submitted, now = Date.now()) {
     now - Date.parse(existing.createdAt) <= leadDuplicateWindow;
 }
 
-function verifyAdminPassword(password) {
+function verifyAdminPassword(password, credential = storedAdminCredential) {
   if (typeof password !== "string" || password.length > 128) return false;
-  if (!storedAdminCredential) return matchesSecret(process.env.ADMIN_PASSWORD, password);
+  if (!credential) {
+    return !isTiDBConfigured() && matchesSecret(process.env.ADMIN_PASSWORD, password);
+  }
 
-  const salt = Buffer.from(storedAdminCredential.salt, "hex");
-  const expectedHash = Buffer.from(storedAdminCredential.hash, "hex");
+  const salt = Buffer.from(credential.salt, "hex");
+  const expectedHash = Buffer.from(credential.hash, "hex");
   const submittedHash = scryptSync(password, salt, expectedHash.length);
   return expectedHash.length === submittedHash.length && timingSafeEqual(expectedHash, submittedHash);
 }
@@ -371,11 +388,12 @@ async function saveAdminCredential(nextCredential) {
   storedAdminCredential = credential;
 }
 
-async function saveAdminPassword(password) {
+async function saveAdminPassword(password, currentCredential = storedAdminCredential) {
   await saveAdminCredential(normalizeAdminCredential({
     ...createAdminPasswordCredential(password),
-    adminName: storedAdminCredential?.adminName,
-    adminEmail: storedAdminCredential?.adminEmail,
+    loginId: currentCredential?.loginId,
+    adminName: currentCredential?.adminName,
+    adminEmail: currentCredential?.adminEmail,
   }));
 }
 
@@ -388,6 +406,7 @@ function getAdminCredentialForReset(profile = null) {
   }
   return normalizeAdminCredential({
     ...credential,
+    loginId: profile?.loginId || credential.loginId,
     adminName: profile?.name || credential.adminName,
     adminEmail: profile?.email || credential.adminEmail,
   });
@@ -397,7 +416,8 @@ async function loadAdminProfile() {
   const savedProfile = isTiDBConfigured() ? await getTiDBAdminProfile() : null;
   const defaults = getDefaultAdminProfile();
   return {
-    loginId: process.env.ADMIN_LOGIN_ID || "",
+    loginId: savedProfile?.loginId || storedAdminCredential?.loginId ||
+      (isTiDBConfigured() ? "" : process.env.ADMIN_LOGIN_ID || ""),
     name: savedProfile?.name || storedAdminCredential?.adminName || defaults.name,
     email: savedProfile?.email || storedAdminCredential?.adminEmail || defaults.email,
   };
@@ -408,6 +428,7 @@ async function persistAdminProfile(profile) {
   if (!credential) throw new Error("Admin credential is unavailable for profile storage.");
   const nextCredential = normalizeAdminCredential({
     ...credential,
+    loginId: profile.loginId,
     adminName: profile.name,
     adminEmail: profile.email,
   });
@@ -644,12 +665,13 @@ app.get("/api/destinations", asyncRoute(async (req, res) => {
 }));
 
 app.post("/api/admin/login", asyncRoute(async (req, res) => {
-  const loginId = process.env.ADMIN_LOGIN_ID;
-  const passwordConfigured = storedAdminCredential ||
-    (typeof process.env.ADMIN_PASSWORD === "string" && process.env.ADMIN_PASSWORD.length >= 12);
+  const credential = isTiDBConfigured() ? await getTiDBAdminCredential() : storedAdminCredential;
+  const loginId = credential?.loginId || (isTiDBConfigured() ? "" : process.env.ADMIN_LOGIN_ID || "");
+  const passwordConfigured = credential ||
+    (!isTiDBConfigured() && typeof process.env.ADMIN_PASSWORD === "string" && process.env.ADMIN_PASSWORD.length >= 12);
   if (!loginId || !passwordConfigured) {
     return res.status(503).json({
-      error: "Admin login is not configured. Set ADMIN_LOGIN_ID and a password of at least 12 characters in .env.",
+      error: "Admin login is not configured. Set initial Admin credentials or restore the Admin credential in TiDB.",
     });
   }
 
@@ -663,7 +685,7 @@ app.post("/api/admin/login", asyncRoute(async (req, res) => {
 
   const submittedId = typeof req.body?.loginId === "string" ? req.body.loginId : "";
   const submittedPassword = typeof req.body?.password === "string" ? req.body.password : "";
-  if (!matchesSecret(loginId, submittedId) || !verifyAdminPassword(submittedPassword)) {
+  if (!matchesSecret(loginId, submittedId) || !verifyAdminPassword(submittedPassword, credential)) {
     if (isTiDBConfigured()) {
       await recordTiDBAdminLoginFailure(clientKey, maximumLoginAttempts, lockoutDuration);
     } else if (!recordLocalAdminLoginFailure(clientKey)) {
@@ -693,7 +715,7 @@ app.post("/api/admin/password/forgot", asyncRoute(async (req, res) => {
 
   const profile = await loadAdminProfile();
   const credential = getAdminCredentialForReset(profile);
-  if (!process.env.ADMIN_LOGIN_ID || !credential || !isValidEmailAddress(profile.email) || !mailer.isConfigured) {
+  if (!profile.loginId || !credential || !isValidEmailAddress(profile.email) || !mailer.isConfigured) {
     return res.status(503).json({ error: "Password reset is not available. Contact the site administrator." });
   }
 
@@ -745,6 +767,7 @@ app.post("/api/admin/password/reset", asyncRoute(async (req, res) => {
 
   storedAdminCredential = normalizeAdminCredential({
     ...credential,
+    loginId: storedAdminCredential?.loginId,
     adminName: storedAdminCredential?.adminName,
     adminEmail: storedAdminCredential?.adminEmail,
   });
@@ -768,26 +791,38 @@ app.get("/api/admin/profile", requireAdmin, asyncRoute(async (_req, res) => {
 
 app.put("/api/admin/profile", requireAdmin, asyncRoute(async (req, res) => {
   const profile = {
+    loginId: typeof req.body?.loginId === "string" ? req.body.loginId.trim() : "",
     name: typeof req.body?.name === "string" ? req.body.name.trim() : "",
     email: typeof req.body?.email === "string" ? req.body.email.trim() : "",
   };
+  if (!profile.loginId || profile.loginId.length > 120 || /[\u0000-\u001f\u007f]/.test(profile.loginId)) {
+    return res.status(400).json({ error: "Admin login ID must be between 1 and 120 characters." });
+  }
   if (!profile.name || profile.name.length > 120) {
     return res.status(400).json({ error: "Admin name must be between 1 and 120 characters." });
   }
   if (!isValidEmailAddress(profile.email) || profile.email.length > 254) {
     return res.status(400).json({ error: "Enter a valid Admin email address." });
   }
-  await persistAdminProfile(profile);
-  return res.json({ loginId: process.env.ADMIN_LOGIN_ID || "", ...profile });
+  try {
+    await persistAdminProfile(profile);
+  } catch (error) {
+    if (error.code === "ER_DUP_ENTRY") {
+      return res.status(409).json({ error: "That Admin login ID is already in use." });
+    }
+    throw error;
+  }
+  return res.json(profile);
 }));
 
-app.put("/api/admin/password", requireAdmin, async (req, res) => {
+app.put("/api/admin/password", requireAdmin, asyncRoute(async (req, res) => {
   const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
   const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
   if (!newPassword || newPassword.length < 12 || newPassword.length > 128) {
     return res.status(400).json({ error: "New password must be between 12 and 128 characters." });
   }
-  if (!verifyAdminPassword(currentPassword)) {
+  const credential = isTiDBConfigured() ? await getTiDBAdminCredential() : storedAdminCredential;
+  if (!verifyAdminPassword(currentPassword, credential)) {
     return res.status(401).json({ error: "Current password is incorrect." });
   }
   if (matchesSecret(currentPassword, newPassword)) {
@@ -796,7 +831,7 @@ app.put("/api/admin/password", requireAdmin, async (req, res) => {
 
   try {
     if (isTiDBConfigured()) await clearAllTiDBAdminLoginFailures();
-    await saveAdminPassword(newPassword);
+    await saveAdminPassword(newPassword, credential);
     const token = randomBytes(32).toString("hex");
     const expiresAt = new Date(Date.now() + sessionLifetime);
     if (isTiDBConfigured()) {
@@ -813,7 +848,7 @@ app.put("/api/admin/password", requireAdmin, async (req, res) => {
     console.error("Admin password update failed:", error.message);
     return res.status(500).json({ error: "The password could not be saved. Please try again." });
   }
-});
+}));
 
 app.post("/api/admin/logout", asyncRoute(async (req, res) => {
   const token = getCookie(req, cookieName);

@@ -1478,6 +1478,7 @@ function SiteCopyEditor({ content, onChange }) {
 }
 
 function AdminProfileModal({ profile, onClose }) {
+  const [loginId, setLoginId] = useState(profile.loginId || "");
   const [name, setName] = useState(profile.name || "");
   const [email, setEmail] = useState(profile.email || "");
   const [savingProfile, setSavingProfile] = useState(false);
@@ -1506,8 +1507,9 @@ function AdminProfileModal({ profile, onClose }) {
     try {
       const savedProfile = await requestJson(`${API_BASE}/admin/profile`, {
         method: "PUT",
-        body: JSON.stringify({ name, email }),
+        body: JSON.stringify({ loginId, name, email }),
       });
+      setLoginId(savedProfile.loginId);
       setName(savedProfile.name);
       setEmail(savedProfile.email);
       setProfileNotice("Admin profile updated successfully.");
@@ -1560,10 +1562,21 @@ function AdminProfileModal({ profile, onClose }) {
         <h2 id="admin-profile-title">Profile details</h2>
         <div className="admin-profile-login">
           <span>Login ID</span>
-          <strong>{profile.loginId}</strong>
+          <strong>{loginId}</strong>
         </div>
         <form className="admin-profile-form" onSubmit={saveProfile}>
           <h3>Admin contact details</h3>
+          <label className="admin-field">
+            Admin login ID
+            <input
+              type="text"
+              autoComplete="username"
+              maxLength={120}
+              required
+              value={loginId}
+              onChange={(event) => setLoginId(event.target.value)}
+            />
+          </label>
           <label className="admin-field">
             Admin name
             <input

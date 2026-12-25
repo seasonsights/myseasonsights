@@ -287,7 +287,7 @@ test("denies unauthenticated Admin API access", async () => {
   }
 });
 
-test("saves the Admin name and recovery email to the private profile store", async () => {
+test("saves Admin login ID, name, and recovery email to the private profile store", async () => {
   const authenticated = await login("198.51.100.232");
   assert.equal(authenticated.status, 200);
   const cookie = authenticated.headers.get("set-cookie").split(";")[0];
@@ -304,21 +304,61 @@ test("saves the Admin name and recovery email to the private profile store", asy
   const savedProfile = await request("/api/admin/profile", {
     method: "PUT",
     headers,
-    body: JSON.stringify({ name: "Updated Test Admin", email: "reset-recipient@example.com" }),
+    body: JSON.stringify({
+      loginId: "updated-security-admin",
+      name: "Updated Test Admin",
+      email: "reset-recipient@example.com",
+    }),
   });
   assert.equal(savedProfile.status, 200);
   assert.deepEqual(await savedProfile.json(), {
-    loginId: adminLoginId,
+    loginId: "updated-security-admin",
     name: "Updated Test Admin",
     email: "reset-recipient@example.com",
   });
 
+  const missingLoginId = await request("/api/admin/profile", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      loginId: " ",
+      name: "Updated Test Admin",
+      email: "reset-recipient@example.com",
+    }),
+  });
+  assert.equal(missingLoginId.status, 400);
+
   const reloadedProfile = await request("/api/admin/profile", { headers });
   assert.deepEqual(await reloadedProfile.json(), {
-    loginId: adminLoginId,
+    loginId: "updated-security-admin",
     name: "Updated Test Admin",
     email: "reset-recipient@example.com",
   });
+
+  const changedLogin = await request("/api/admin/login", {
+    ip: "198.51.100.231",
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ loginId: "updated-security-admin", password: adminPassword }),
+  });
+  assert.equal(changedLogin.status, 200);
+  const oldLogin = await request("/api/admin/login", {
+    ip: "198.51.100.230",
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ loginId: adminLoginId, password: adminPassword }),
+  });
+  assert.equal(oldLogin.status, 401);
+  const restoredProfile = await request("/api/admin/profile", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify({
+      loginId: adminLoginId,
+      name: "Updated Test Admin",
+      email: "reset-recipient@example.com",
+    }),
+  });
+  assert.equal(restoredProfile.status, 200);
 
   const invalidProfile = await request("/api/admin/profile", {
     method: "PUT",

@@ -96,8 +96,8 @@ These are local single-process measurements, not production benchmarks. Exact re
 
 Backend and build configuration names include:
 
-- `ADMIN_LOGIN_ID`
-- `ADMIN_PASSWORD`
+- `ADMIN_LOGIN_ID` (one-time TiDB migration/backfill or bootstrap; not needed after login ID is stored)
+- `ADMIN_PASSWORD` (one-time initial TiDB credential bootstrap; not needed when a credential row exists)
 - `ADMIN_NAME`
 - `ADMIN_EMAIL`
 - `PORT`

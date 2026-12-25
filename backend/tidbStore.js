@@ -161,6 +161,23 @@ export async function initializeTiDB() {
   `);
   await ensureColumn("admin_credentials", "admin_name", "admin_name VARCHAR(120) NULL");
   await ensureColumn("admin_credentials", "admin_email", "admin_email VARCHAR(254) NULL");
+  await ensureColumn("admin_credentials", "login_id", "login_id VARCHAR(120) NULL");
+  const bootstrapLoginId = process.env.ADMIN_LOGIN_ID?.trim();
+  if (bootstrapLoginId) {
+    if (bootstrapLoginId.length > 120 || /[\u0000-\u001f\u007f]/.test(bootstrapLoginId)) {
+      throw new Error("ADMIN_LOGIN_ID must be between 1 and 120 characters and contain no control characters.");
+    }
+    await pool.execute(
+      `UPDATE admin_credentials SET login_id = ?
+       WHERE id = 1 AND (login_id IS NULL OR TRIM(login_id) = '')`,
+      [bootstrapLoginId],
+    );
+  }
+  if (!(await hasUniqueColumnIndex("admin_credentials", "login_id"))) {
+    await pool.query(
+      "ALTER TABLE admin_credentials ADD UNIQUE KEY uq_admin_credentials_login_id (login_id)",
+    );
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS request_limits (
       scope VARCHAR(32) NOT NULL,
@@ -449,6 +466,16 @@ async function hasIndex(tableName, indexName) {
     `SELECT 1 FROM information_schema.statistics
      WHERE table_schema = DATABASE() AND table_name = ? AND index_name = ? LIMIT 1`,
     [tableName, indexName],
+  );
+  return rows.length > 0;
+}
+
+async function hasUniqueColumnIndex(tableName, columnName) {
+  const [rows] = await pool.execute(
+    `SELECT index_name FROM information_schema.statistics
+     WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ? AND non_unique = 0
+     LIMIT 1`,
+    [tableName, columnName],
   );
   return rows.length > 0;
 }
@@ -1906,11 +1933,12 @@ export function createAdminCredentialRepository(database) {
   return {
     async getCredential() {
       const [rows] = await database.execute(
-        "SELECT password_salt, password_hash, admin_name, admin_email FROM admin_credentials WHERE id = 1 LIMIT 1",
+        "SELECT login_id, password_salt, password_hash, admin_name, admin_email FROM admin_credentials WHERE id = 1 LIMIT 1",
       );
       if (!rows[0]) return null;
       return {
         algorithm: "scrypt",
+        loginId: rows[0].login_id || "",
         salt: rows[0].password_salt,
         hash: rows[0].password_hash,
         adminName: rows[0].admin_name || "",
@@ -1920,23 +1948,30 @@ export function createAdminCredentialRepository(database) {
     async saveCredential(credential) {
       await database.execute(
         `INSERT INTO admin_credentials
-           (id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
-         VALUES (1, ?, ?, ?, ?, NULL, NULL)
+           (id, login_id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
+         VALUES (1, ?, ?, ?, ?, ?, NULL, NULL)
          ON DUPLICATE KEY UPDATE
+           login_id = VALUES(login_id),
            password_salt = VALUES(password_salt),
            password_hash = VALUES(password_hash),
            admin_name = VALUES(admin_name),
            admin_email = VALUES(admin_email),
            reset_token_hash = NULL,
            reset_token_expires_at = NULL`,
-        [credential.salt, credential.hash, credential.adminName || null, credential.adminEmail || null],
+        [
+          credential.loginId || null,
+          credential.salt,
+          credential.hash,
+          credential.adminName || null,
+          credential.adminEmail || null,
+        ],
       );
     },
     async saveResetToken(credential, tokenHash, expiresAt) {
       await database.execute(
         `INSERT INTO admin_credentials
-           (id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
-         VALUES (1, ?, ?, ?, ?, ?, ?)
+           (id, login_id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?)
          ON DUPLICATE KEY UPDATE
            password_salt = VALUES(password_salt),
            password_hash = VALUES(password_hash),
@@ -1945,6 +1980,7 @@ export function createAdminCredentialRepository(database) {
            reset_token_hash = VALUES(reset_token_hash),
            reset_token_expires_at = VALUES(reset_token_expires_at)`,
         [
+          credential.loginId || null,
           credential.salt,
           credential.hash,
           credential.adminName || null,
@@ -1956,10 +1992,11 @@ export function createAdminCredentialRepository(database) {
     },
     async getProfile() {
       const [rows] = await database.execute(
-        "SELECT admin_name, admin_email FROM admin_credentials WHERE id = 1 LIMIT 1",
+        "SELECT login_id, admin_name, admin_email FROM admin_credentials WHERE id = 1 LIMIT 1",
       );
       if (!rows[0]) return null;
       return {
+        loginId: rows[0].login_id || "",
         name: rows[0].admin_name || "",
         email: rows[0].admin_email || "",
       };
@@ -1967,12 +2004,13 @@ export function createAdminCredentialRepository(database) {
     async saveProfile(profile, credential) {
       await database.execute(
         `INSERT INTO admin_credentials
-           (id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
-         VALUES (1, ?, ?, ?, ?, NULL, NULL)
+           (id, login_id, password_salt, password_hash, admin_name, admin_email, reset_token_hash, reset_token_expires_at)
+         VALUES (1, ?, ?, ?, ?, ?, NULL, NULL)
          ON DUPLICATE KEY UPDATE
+           login_id = VALUES(login_id),
            admin_name = VALUES(admin_name),
            admin_email = VALUES(admin_email)`,
-        [credential.salt, credential.hash, profile.name, profile.email],
+        [profile.loginId, credential.salt, credential.hash, profile.name, profile.email],
       );
     },
     async clearResetToken() {
